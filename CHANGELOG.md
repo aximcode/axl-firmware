@@ -4,8 +4,8 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 
 ## edk2-stable202611-r4
 
-*(Draft, not tagged: held for the owner, and for any firmware need
-axlvmpool's current work reports.)*
+*(Not tagged: held for the owner. Not to be pinned until axl-sdk has made
+two of its tests independent of the old network drain pace; see 0018.)*
 
 Three more patches (0017-0019), each with a check of its own; the
 images, the release format and the install are as in r3, with two more
@@ -26,10 +26,27 @@ images, the release format and the install are as in r3, with two more
   6 bytes behind 150 datagrams arrive within 0.2 s (`measured.rx_burst`;
   r3 1.19 s, r4 0.01 s). Network timing changes: re-run a network suite
   before pinning r4.
+  - *Consumers' tests that relied on the old drain pace.* axl-sdk's full
+    run on r4 (both arches) found two, each failing on r4 and passing on
+    r3, the firmware working as designed: `ssh-admission`'s
+    tx-backpressure case asserted a pause that came only because the
+    guest drained one frame per 10 ms (its header says it relies on that
+    pace; the server was correct, all 8000 replies, its queue bounded);
+    `http-throughput`'s "chunk raised/lowered mid-send" case, whose 1 MiB
+    GET now finishes before the mid-send change (the body's md5 right).
+    axl-sdk is making both independent of the firmware; r4 is not to be
+    pinned before it has.
 - **`0019-virtio-tablet-syn.patch`**: a virtio tablet's state (X, Y, the
   buttons) is published whole at the end of each frame (SYN_REPORT), so
   `GetState()` never returns X moved and Y not yet. A new host-compiled
   check of the handler in `tests/firmware-tests.sh`.
+- Verified by axl-sdk on r4, both arches: its unit, lint, gate, image
+  and loop suites all green; integration X64 394 passed, AARCH64 170, the
+  failures being the two above, one that fails on r3 alike, and two that
+  passed alone (load); the stale-words defect fixed (console-visual's 152
+  captures, none unclassified, as on r3). axlvmpool's current work (a
+  virtio-serial driver, memfd RAM, a TPM class, a second virtio-fs share)
+  needs no firmware change.
 - Upstream report drafts for 0015-0019 and the defects real firmware
   keeps: `docs/UPSTREAM-REPORTS.md`.
 

@@ -1644,6 +1644,29 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       four DEBUG and RELEASE sets (`6 bytes behind 150 datagrams took
       1.19 s, more than 0.2 s`); every other check passed. 0019's
       sabotage is its host harness on r3's function (§4.44).
+    - *axl-sdk's verdict* (2026-11-29, its full run on a private r4 pool
+      and its booted tests on r4): unit (15220, both arches, pooled),
+      lint, 32 gates, 16 image gates and the loop all green; integration
+      X64 394 passed and 3 failed, AARCH64 170 and 3, one unjudged (load)
+      each. Re-run alone, uncached, r4 against r3: `e1000-upload-stall`
+      (X64) and `net-latency` (AARCH64) passed on both (load);
+      `run-qemu-pooled` (X64) fails its first attempt on r3 and r4 alike
+      (axl-sdk's, pre-existing); `ssh-admission` and `http-throughput`
+      fail on r4 and pass on r3, on both arches, each a test that relied
+      on 0018's old drain pace: ssh-admission's tx-backpressure pause
+      happened only because AxlTcp's drain fell behind at one frame per
+      10 ms (the test's header says so; the server answered all 8000,
+      its queue bounded), and http-throughput's 1 MiB GET at back-off 0
+      now ends before its mid-send chunk change (the body's md5 right).
+      §5 item 15's stale-words defect confirmed fixed on both arches
+      (console-visual: 152 captures, none unclassified, as on r3).
+      *Firmware fit; not to be pinned* until axl-sdk has made those two
+      fixtures firmware-independent (it will, and say so); pinning is the
+      owner's call after that.
+    - *axlvmpool's builders* (a virtio-serial driver, memfd RAM, a TPM
+      class, a second virtio-fs share) report no firmware change needed.
+      The release notes (CHANGELOG) are final; r4 is ready to tag, held
+      for the owner.
 
 ## 5. Open decisions (the owner's)
 
@@ -1819,7 +1842,10 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       ConsoleLogger's cached rows, and the Shell freeing a foreign ConOut.
     - **Decided in hands-off mode, 2026-11-28 (owner to confirm): r4 =
       0017, 0018, 0019** (§4.42-4.45). The first bullet is 0017; the
-      upstream reports are drafted (UPSTREAM-REPORTS.md), not sent.
+      upstream reports are drafted (UPSTREAM-REPORTS.md), not sent. Built
+      and checked, verified by axl-sdk (§4.45: fit, not to be pinned
+      until two of its tests no longer rely on the old drain pace), ready
+      to tag; the tag is the owner's.
 
 ## 6. Assumptions
 
