@@ -1624,6 +1624,26 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
     `revision` is 4. axlvmpool's builders (TPM class, second virtio-fs
     share, memfd RAM, a virtio-serial driver) were asked for firmware
     needs before release notes are final.
+    - *The build* (`f090f09`; AlmaLinux 10 x86_64, gcc 14, QEMU 10.0.0
+      with axl-sdk's patches 0001-0004, swtpm, virtiofsd; `JOBS=4`,
+      `AXLFW_BOOT_JOBS=2`, `AXLFW_REQUIRE_VIRTIOFS=1`; X64 under KVM,
+      AARCH64 under TCG): every static and boot check passed on all six
+      image sets, packed; `build.sh check` on the tarball unpacked: every
+      check passed; installed into a scratch `XDG_DATA_HOME` and
+      `tests/firmware-tests.sh` run with `AXL_FIRMWARE_REQUIRE="source
+      installed"`: all passed. Tarball sha256
+      `ea3c446e1285547d52e6240daf7981526e300496b9cb07475d5af186a4e1a8c7`
+      (12,530,320 bytes); symbols x64 `19de91c87ee6…4e2fec3`, aarch64
+      `ded48f8708a1…1b22148`. `measured.serial_wrap` true on all six sets;
+      `rx_burst` 0.008-0.009 s on the four DEBUG and RELEASE sets.
+    - *Sabotage* (the same tree less `0017-terminal-pending-wrap.patch`
+      and `0018-mnp-rx-budget.patch`, and their names in
+      `REQUIRED_PATCHES`, built the same way): exactly ten checks failed,
+      the serial wrap on all six sets (`the serial screen's row -9 is
+      'Shell>', not 'Shell> echo w000 ...'`) and the receive burst on the
+      four DEBUG and RELEASE sets (`6 bytes behind 150 datagrams took
+      1.19 s, more than 0.2 s`); every other check passed. 0019's
+      sabotage is its host harness on r3's function (§4.44).
 
 ## 5. Open decisions (the owner's)
 
