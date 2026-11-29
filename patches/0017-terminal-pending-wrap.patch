@@ -1,0 +1,135 @@
+Subject: [PATCH] MdeModulePkg/TerminalDxe: tell a DEC terminal of a wrap before a cursor move
+
+A DEC VT (and every terminal emulating one: xterm, VTE, xterm.js) defers
+its wrap: a character written to the last column leaves the cursor
+there, and the line wraps (at the bottom row, the screen scrolls) only
+when the next printable character comes; a CR, a LF or a cursor move
+before it clears the wrap instead. TerminalConOutOutputString counts the
+wrap at once, as GraphicsConsole does (which scrolls at once). So when
+the next output after a full line at the bottom row is a cursor move,
+as the Shell's line editor sends after every key, the driver has counted
+a scroll the terminal never made: the serial screen is a row behind the
+driver, and the GOP's, from then on, and later lines overwrite earlier
+ones. Only TtyTerm was synchronized, by a CR LF after every last column.
+
+For the DEC types (VT100, VT100+, VT-UTF8, VT400, XtermR6, Linux) the
+driver now notes the wrap the terminal has not taken (WrapPending), and
+writes CR LF before the next output that is not a printable character (a
+control character, or an escape sequence of its own), which makes the
+terminal take it where the driver counted. A printable character clears
+the note and is written as before, so text that wraps is the same bytes
+as before; bytes are added only where the terminal would have diverged.
+TtyTerm keeps its CR LF; PC-ANSI and SCO, whose consoles may wrap at
+once, are unchanged.
+
+axl-firmware's patch against edk2-stable202611, applied after
+0016-pcd-lock-hii.patch to a copy of the packages it touches.
+
+---
+diff --git a/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h b/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h
+index 04fb2e5..f0ed210 100644
+--- a/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h
++++ b/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h
+@@ -122,6 +122,15 @@ typedef struct {
+   EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL    SimpleInputEx;
+   LIST_ENTRY                           NotifyList;
+   EFI_EVENT                            KeyNotifyProcessEvent;
++  //
++  // TRUE when the last character written filled the last column of a
++  // terminal that defers its wrap (a DEC VT: TerminalHasPendingWrap()).
++  // The driver has counted the wrap (and at the bottom row, the scroll);
++  // the terminal takes it only with the next printable character. Before
++  // anything else (a control character, an escape sequence) the driver
++  // writes CR LF, so that the terminal wraps where the driver counted.
++  //
++  BOOLEAN                              WrapPending;
+ } TERMINAL_DEV;
+ 
+ #define INPUT_STATE_DEFAULT              0x00
+diff --git a/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConOut.c b/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConOut.c
+index c924d04..0e42108 100644
+--- a/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConOut.c
++++ b/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConOut.c
+@@ -150,6 +150,38 @@ TerminalConOutReset (
+   return Status;
+ }
+ 
++/**
++  Whether a terminal type defers its wrap, as a DEC VT does: a character
++  written to the last column leaves the cursor there, and the line wraps
++  (at the bottom row, the screen scrolls) only when the next printable
++  character comes. TtyTerm is one too, synchronized by its own CR LF;
++  PC-ANSI and SCO consoles may wrap at once.
++
++  @param  TerminalType  The terminal type.
++
++  @retval TRUE   The terminal defers its wrap; the driver tracks it in
++                 WrapPending.
++  @retval FALSE  It does not, or the driver synchronizes it otherwise.
++**/
++STATIC
++BOOLEAN
++TerminalHasPendingWrap (
++  IN TERMINAL_TYPE  TerminalType
++  )
++{
++  switch (TerminalType) {
++    case TerminalTypeVt100:
++    case TerminalTypeVt100Plus:
++    case TerminalTypeVtUtf8:
++    case TerminalTypeVt400:
++    case TerminalTypeXtermR6:
++    case TerminalTypeLinux:
++      return TRUE;
++    default:
++      return FALSE;
++  }
++}
++
+ /**
+   Implements EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL.OutputString().
+ 
+@@ -224,6 +256,30 @@ TerminalConOutOutputString (
+       continue;
+     }
+ 
++    //
++    // A wrap the terminal has not taken yet: a printable character takes
++    // it, as the driver counted. Anything else (a control character, or an
++    // escape sequence this driver writes: a cursor move, which would leave
++    // the terminal a row behind, unscrolled) gets CR LF first, the wrap the
++    // driver has already counted.
++    //
++    if (TerminalDevice->WrapPending) {
++      TerminalDevice->WrapPending = FALSE;
++      if (TerminalDevice->OutputEscChar || (*WString < L' ')) {
++        CrLfStr[0] = '\r';
++        CrLfStr[1] = '\n';
++        Length     = sizeof (CrLfStr);
++        Status     = TerminalDevice->SerialIo->Write (
++                                                 TerminalDevice->SerialIo,
++                                                 &Length,
++                                                 CrLfStr
++                                                 );
++        if (EFI_ERROR (Status)) {
++          goto OutputError;
++        }
++      }
++    }
++
+     switch (TerminalDevice->TerminalType) {
+       case TerminalTypePcAnsi:
+       case TerminalTypeVt100:
+@@ -325,6 +381,12 @@ TerminalConOutOutputString (
+             Mode->CursorRow++;
+           }
+ 
++          if (!TerminalDevice->OutputEscChar &&
++              TerminalHasPendingWrap (TerminalDevice->TerminalType))
++          {
++            TerminalDevice->WrapPending = TRUE;
++          }
++
+           if ((TerminalDevice->TerminalType == TerminalTypeTtyTerm) &&
+               !TerminalDevice->OutputEscChar)
+           {

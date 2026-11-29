@@ -29,6 +29,7 @@
 
 [Protocols]
   gEfiSimplePointerProtocolGuid
+  gEfiAbsolutePointerProtocolGuid
   gEfiShellProtocolGuid
   gEfiShellParametersProtocolGuid
   gEfiSerialIoProtocolGuid

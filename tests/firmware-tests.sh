@@ -22,6 +22,8 @@
 #   - patch 0004's IsKeyRegistered, cut from the patched TerminalConIn.c and
 #     compiled on the host (tests/terminal-keys/): the characters a Ctrl
 #     registration matches from a terminal, exactly;
+#   - patch 0019's VirtioTabletHandleEvent, likewise (tests/virtio-tablet/):
+#     what GetState () returns after each event of a frame, exactly;
 #   - real images: the distribution's OVMF (Fedora/EL paths) as controls,
 #     which must fail exactly (no VirtioFsDxe, no pointer drivers; the
 #     Secure Boot image holding SecureBootConfigDxe), and an installed
@@ -223,26 +225,34 @@ MdePkg/Library/BaseFdtLib/libfdt: S README" -- "$script" check-source "$c"
     expect "the copy put back" 0 "$c: $tag at $commit, as committed" "" -- "$script" check-source "$c"
 fi
 
+# host_function <dir> <file> <patch> <function>: run tests/<dir>/main.c,
+# built on the host with <function> cut out of <file> (a path in the edk2
+# source) as <patch> leaves it.
+host_function() {
+    local name=$1 f=$2 patch=$3 fn=$4
+    local t=$tmp/$name
+    mkdir -p "$t/$(dirname "$f")"
+    cp "$src/$f" "$t/$f"
+    chmod u+w "$t/$f"
+    GIT_CEILING_DIRECTORIES=$tmp git -C "$t" apply --include="$f" "$here/patches/$patch" || return 1
+    # The function, from its return type to its closing brace (edk2's
+    # sources have CRLF line ends). awk reads the file itself: a producer
+    # piped into it would write into a closed pipe once awk exits at the
+    # brace, and where SIGPIPE is ignored (GitHub's runners) say so on stderr.
+    awk -v fn="$fn" '{ sub(/\r$/, "") } $0 == fn " (" { print prev; on = 1 } on { print } on && /^}$/ { exit } { prev = $0 }' \
+        "$t/$f" >"$t/$fn.c"
+    grep -q "^$fn (\$" "$t/$fn.c" || return 1
+    gcc -std=c99 -Wall -Wextra -Werror -I "$t" -I "$here/tests/$name" \
+        -o "$t/harness" "$here/tests/$name/main.c" || return 1
+    "$t/harness"
+}
 # Patch 0004's IsKeyRegistered, compiled on the host (tests/terminal-keys/):
 # which shift-less characters a Ctrl registration of the same character
 # matches. Ctrl+A to Ctrl+Z, but not Backspace, Tab, LF or CR, which a
 # terminal sends for keys of their own (DESIGN §4.21).
 terminal_keys() {
-    local t=$tmp/terminal-keys f=MdeModulePkg/Universal/Console/TerminalDxe/TerminalConIn.c
-    mkdir -p "$t/$(dirname "$f")"
-    cp "$src/$f" "$t/$f"
-    chmod u+w "$t/$f"
-    GIT_CEILING_DIRECTORIES=$tmp git -C "$t" apply --include="$f" "$here/patches/0004-terminal-control-keys.patch" || return 1
-    # The function, from its return type to its closing brace (edk2's
-    # sources have CRLF line ends). awk reads the file itself: a producer
-    # piped into it would write into a closed pipe once awk exits at the
-    # brace, and where SIGPIPE is ignored (GitHub's runners) say so on stderr.
-    awk '{ sub(/\r$/, "") } /^IsKeyRegistered \($/ { print prev; on = 1 } on { print } on && /^}$/ { exit } { prev = $0 }' \
-        "$t/$f" >"$t/IsKeyRegistered.c"
-    grep -q '^IsKeyRegistered ($' "$t/IsKeyRegistered.c" || return 1
-    gcc -std=c99 -Wall -Wextra -Werror -I "$t" -I "$here/tests/terminal-keys" \
-        -o "$t/keys" "$here/tests/terminal-keys/main.c" || return 1
-    "$t/keys"
+    host_function terminal-keys MdeModulePkg/Universal/Console/TerminalDxe/TerminalConIn.c \
+        0004-terminal-control-keys.patch IsKeyRegistered
 }
 if [[ ! -e "$src/.git" ]]; then
     skip source "patch 0004's key matching: no edk2 source at $src"
@@ -263,6 +273,31 @@ lctrl 03, valid-only 03: 1
 lctrl 0d, valid-only 0d: 0
 lctrl 03, plain 03, toggle differs: 0
 lctrl 03, lshift 03: 0" "" -- terminal_keys
+fi
+
+# Patch 0019's VirtioTabletHandleEvent, compiled on the host
+# (tests/virtio-tablet/): what GetState () returns after each event of a
+# frame. Nothing until the frame's SYN_REPORT, then X, Y and the buttons
+# together (DESIGN §4.44); r3's returned X moved and Y not yet.
+virtio_tablet() {
+    host_function virtio-tablet OvmfPkg/VirtioInputDxe/VirtioTablet.c 0019-virtio-tablet-syn.patch \
+        VirtioTabletHandleEvent
+}
+if [[ ! -e "$src/.git" ]]; then
+    skip source "patch 0019's tablet frames: no edk2 source at $src"
+elif ! command -v gcc >/dev/null; then
+    skip source "patch 0019's tablet frames: no gcc"
+else
+    expect "patch 0019 publishes a tablet's frame whole, at its SYN_REPORT" 0 "move x: not ready
+move y: not ready
+move syn: x=100 y=200 buttons=0
+empty syn: not ready
+press: not ready
+press syn: x=100 y=200 buttons=1
+x alone: not ready
+x alone syn: x=300 y=200 buttons=1
+release: not ready
+release syn: x=300 y=200 buttons=0" "" -- virtio_tablet
 fi
 
 # Real images. The distribution's are controls, judged only at the digest

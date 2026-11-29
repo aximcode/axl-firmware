@@ -1480,6 +1480,151 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       0-7, and every other check passed.
     - *Not upstream* as of the tag; a candidate to send.
 
+42. **Patch 0017, TerminalDxe follows a DEC terminal's deferred wrap**
+    (r4; decided in hands-off mode, 2026-11-28, owner to confirm; §5 item
+    15's first candidate, axl-sdk's console-visual `info/echo-long`).
+    - *The cause, read at the tag.* A DEC VT, and every terminal
+      consumers render a serial log with (xterm, xterm.js, avt, pyte),
+      defers its wrap: a character written to the last column leaves the
+      cursor there, and the line wraps (at the bottom row, the screen
+      scrolls) only when the next printable character comes; a CR, a LF
+      or a cursor move clears the wrap instead. `TerminalConOutOutputString`
+      counts the wrap at once, as GraphicsConsole does (GraphicsConsole
+      writes CR LF at once and scrolls). The Shell's line editor moves the
+      cursor (`SetCursorPosition`) after every key; when the key filled
+      the bottom row's last column, TerminalDxe had counted a scroll the
+      terminal never made, and the serial screen is a row behind from
+      then on. Upstream synchronizes only TtyTerm, by a CR LF after every
+      last column.
+    - *The patch.* For VT100, VT100+, VT-UTF8, VT400, XtermR6 and Linux
+      (`TerminalHasPendingWrap`), a client character that fills the last
+      column sets `WrapPending` (not while the driver writes its own
+      escape strings, `OutputEscChar`). Before the next output that is not
+      a printable character (a control character, or any escape sequence
+      of the driver's: a cursor move, a clear, an attribute) the driver
+      writes CR LF, which makes the terminal take the wrap where the
+      driver counted it; a printable clears the flag, as the terminal
+      wraps itself. TtyTerm keeps upstream's CR LF; PC-ANSI and SCO are
+      unchanged. Not upstream's TtyTerm shape for every type: that puts a
+      line break into every long line of every consumer's serial log and
+      breaks their greps; here continuous text is the same bytes as r3's,
+      and bytes are added only where the terminal would have diverged
+      (the reproducer's log: three CR LFs more, the input line's three
+      bottom-row wraps; the 499-character output contiguous in both).
+    - *What a consumer sees.* Writing the bottom-right cell and then moving
+      the cursor now scrolls a serial screen, as the GOP screen already
+      did (the review's note; edk2's own editors and forms avoid that
+      cell). CONSUMERS.md says so.
+    - *Reproducer and check.* `lib/axlfw/vt.py`, a standard-library DEC
+      terminal (pending wrap, CR, LF, BS, CUP, CUF, CUB, ED, EL; unit
+      `VtTests`), renders the serial bytes. `boot.wrap_scroll`: `mode 160
+      42`, `cls`, Enter until the prompt is on the bottom row, then `echo`
+      of 100 words (504 characters: an input line four rows long); the
+      screen's last nine rows must be the input line and its output, each
+      wrapped whole at 160, and the prompt. By hand: `tests/console-repro/
+      repro.py ... wrap-scroll:x64 wrap-scroll:aarch64`; per release: in
+      the `ctrl-s` boot of all six image sets (`measured.serial_wrap`).
+      *RED* on the installed r3, both arches (AlmaLinux 10 x86_64, QEMU
+      10.0.0): `row -6 is '3 w094 w095 w096 w097 w098 w099 w068 w069 ...'`
+      (axl-sdk's symptom: the input's end, then words from its middle;
+      the three rows above it blank prompts). *GREEN* on r4, both arches.
+      r3's images are the control.
+
+43. **Patch 0018, MnpDxe takes up to 64 frames a poll tick** (r4; decided
+    in hands-off mode, 2026-11-28, owner to confirm; asked by axl-sdk,
+    from axlvmpool's DESIGN item 113).
+    - *The cause, read at the tag* (MnpIo.c unchanged upstream since
+      2021): `MnpSystemPoll`, the 10 ms timer that receives for a stack
+      nobody polls, calls `MnpReceivePacket` once, which takes one frame
+      from the SNP: at most 100 frames a second (axlvmpool measured 99.3-
+      100.0 a second while a backlog drained). A burst waits in the NIC's
+      ring and QEMU's queue, and every frame for the guest behind it.
+    - *The patch.* `MnpReceivePacket` until it fails (EFI_NOT_READY: the
+      SNP has no more) or `MNP_SYS_POLL_RX_BUDGET` (64) frames, then
+      `DispatchDpc` once, as before. Every path of `MnpReceivePacket`
+      returns an error (the loop stops) or `Snp->Receive`'s success, so
+      the loop is bounded; each instance's queue holds 256 frames, the
+      net buffers grow on demand. Prior art: Linux NAPI (a budget of 64
+      a poll, borrowed), FreeBSD em/igb's `rx_process_limit` (100), iPXE
+      (drains everything, no budget: rejected, a flood would hold
+      TPL_CALLBACK). `Mnp->Poll()` is unchanged (its callers loop).
+    - *Reproducer and check.* `netfs.rx_burst`, in the TCP boot (DEBUG and
+      RELEASE, both arches): TcpHold holds a connection; 150 datagrams of
+      64 bytes go to a guest UDP port nothing listens on (a second
+      `hostfwd`); after 0.1 s (`RX_BURST_SETTLE`: libslirp reads a UDP
+      socket a datagram a poll but a TCP socket's bytes at once, so
+      without the wait the TCP bytes could overtake the datagrams) 6
+      bytes for TcpHold, which must print `received 6 bytes` within 0.2 s
+      (`RX_BURST_BOUND`); `measured.rx_burst` holds the seconds. By hand:
+      `tests/repro/repro.py burst <arch> ... --rounds N`.
+      Measured (AlmaLinux 10 x86_64, QEMU 10.0.0 with axl-sdk's patches
+      0001-0004, X64 KVM, AARCH64 TCG), four rounds each: *RED* on r3,
+      1.183-1.190 s (x64) and 1.188-1.189 s (aarch64), the frames still
+      ahead taken at 100 a second; *GREEN* on r4, 0.008-0.009 s and
+      0.006-0.009 s.
+    - *Why 150 datagrams, not more.* With 2000, r3 and r4 alike took
+      1.5, 3.0, 6.0 s in successive rounds: QEMU (the shared install's
+      patch 0004 bounds virtio-net's held frames, dropping) dropped the
+      TCP segment with the datagrams, and slirp's retransmission timeout
+      doubled each round, which measures QEMU, not the firmware. 150
+      fit in what QEMU holds and the NIC's ring, so nothing is dropped.
+    - *Caveat* (recorded as main asked): the network's timing changes for
+      every consumer; axl-sdk runs its full network suite on r4, both
+      arches, before anyone pins it.
+
+44. **Patch 0019, VirtioInputDxe publishes a tablet's frame at
+    SYN_REPORT** (r4; decided in hands-off mode, 2026-11-28, owner to
+    confirm; from AGT's README: "a move's X and Y arrive as two events").
+    - *Read at the tag.* `VirtioTabletHandleEvent` wrote each EV_ABS and
+      EV_KEY event into the state `GetState()` returns and set
+      `AbsPointerReady` on each; `VirtioInputGetDeviceData` ignored
+      EV_SYN. *What QEMU sends* (QEMU 10.0.0's source): one QMP
+      `input-send-event` with X and Y is one frame (`qmp_input_send_event`
+      syncs once); `virtio_input_send` queues a frame's events until its
+      SYN_REPORT, then puts each on the ring with a `virtqueue_push` of
+      its own (a used-index update each). So the driver's 10 ms timer
+      splits a frame only by reading the ring while QEMU fills it.
+    - *The patch.* The tablet gathers a frame in `AbsPointerFrame` and
+      copies it to `AbsPointerState`, setting `AbsPointerReady`, at the
+      frame's SYN_REPORT; the dispatcher passes EV_SYN to the tablet;
+      Init and Reset clear the frame. The relative mouse is unchanged: its
+      deltas add up, so a frame read in two parts loses nothing.
+    - *The permanent check* (`tests/firmware-tests.sh`, every release):
+      `tests/virtio-tablet/`, `VirtioTabletHandleEvent` cut from the
+      patched VirtioTablet.c and compiled on the host (as 0004's
+      `IsKeyRegistered` is; the cut is `host_function`, shared by both),
+      fed a frame's events one at a time: `move x: not ready`, `move y:
+      not ready`, `move syn: x=100 y=200 buttons=0`, and so on, exactly.
+      *RED* on r3's function: `move x: x=100 y=0 buttons=0`.
+    - *On real QEMU* (the dispatcher's SYN forwarding, by hand; decided in
+      hands-off mode that a by-hand run is enough, as r3's console items
+      are): `tests/console-repro/build-probe.sh work/ws <probe-ws>`, then
+      `tests/console-repro/repro.py --release <release dir> --probe
+      <probe-ws>/Build/AxlConsoleRepro/RELEASE_GCC --out <dir>
+      tablet:x64 tablet:aarch64` (`-device virtio-tablet-pci` and a QMP
+      socket; Probe.efi's `tablet 20` reads GetState every 50 us while
+      2000 QMP frames move the tablet along the diagonal, X equal to Y).
+      r4: 23 and 21 whole states read, none torn, both arches. r3: 18
+      and 19 states, none torn either: the race was not hit in 2000
+      frames, so this run is a smoke test of the forwarding (a dispatcher
+      that dropped EV_SYN would read no state), and the host harness is
+      the latch's RED.
+
+45. **r4's contents, and its build** (decided in hands-off mode,
+    2026-11-28, owner to confirm). The sweep (§5 item 15; every consumer's
+    repository and docs, and axl-sdk's live session) gave: in, 0017
+    (§4.42), 0018 (§4.43), 0019 (§4.44); out, with reasons, axl-sdk's
+    "VT100 low byte" (already fixed by r3's 0008, its ROADMAP entry
+    stale), TerminalDxe dropping a string's tail on a serial
+    EFI_TIMEOUT (axlvmpool item 111: by design, the pool removed the
+    cause), the CI job on a fixed QEMU (§5 item 8: CI only, untestable
+    without a push), and a UAF or underrun guarded variant (SoftBMC did
+    not ask; a release-format change). The upstream reports are drafted
+    in [UPSTREAM-REPORTS.md](UPSTREAM-REPORTS.md), for the owner to send.
+    `revision` is 4. axlvmpool's builders (TPM class, second virtio-fs
+    share, memfd RAM, a virtio-serial driver) were asked for firmware
+    needs before release notes are final.
+
 ## 5. Open decisions (the owner's)
 
 1. **Release signing.** A release is checked by sha256 only. GitHub's artifact
@@ -1652,6 +1797,9 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       ConOut join, the re-add ASSERT, TcpDxe's Cancel of a Transmit in
       progress, MnpDxe's OUT_OF_RESOURCES, nested `Execute()`'s status,
       ConsoleLogger's cached rows, and the Shell freeing a foreign ConOut.
+    - **Decided in hands-off mode, 2026-11-28 (owner to confirm): r4 =
+      0017, 0018, 0019** (§4.42-4.45). The first bullet is 0017; the
+      upstream reports are drafted (UPSTREAM-REPORTS.md), not sent.
 
 ## 6. Assumptions
 

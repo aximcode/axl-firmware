@@ -2,6 +2,37 @@
 
 Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 
+## edk2-stable202611-r4
+
+*(Draft, not tagged: held for the owner, and for any firmware need
+axlvmpool's current work reports.)*
+
+Three more patches (0017-0019), each with a check of its own; the
+images, the release format and the install are as in r3, with two more
+`measured` facts.
+
+- **`0017-terminal-pending-wrap.patch`**: on a DEC-style serial terminal
+  (VT100, VT100+, VT-UTF8, VT400, XtermR6, Linux) a line that filled the
+  bottom row and was followed by a cursor move (the Shell's line editor,
+  after each key) left the serial screen a row behind the firmware's, and
+  later lines overwrote earlier ones (axl-sdk's console-visual
+  `info/echo-long`). TerminalDxe now writes CR LF before such a move, so
+  the terminal wraps where the firmware counted. Text that wraps is the
+  same bytes as before. A new boot check on all six image sets
+  (`measured.serial_wrap`).
+- **`0018-mnp-rx-budget.patch`**: an idle network stack took one frame a
+  10 ms tick, 100 a second, so a burst delayed every later frame by
+  seconds. MnpDxe now takes up to 64 a tick. A new check in the TCP boot:
+  6 bytes behind 150 datagrams arrive within 0.2 s (`measured.rx_burst`;
+  r3 1.19 s, r4 0.01 s). Network timing changes: re-run a network suite
+  before pinning r4.
+- **`0019-virtio-tablet-syn.patch`**: a virtio tablet's state (X, Y, the
+  buttons) is published whole at the end of each frame (SYN_REPORT), so
+  `GetState()` never returns X moved and Y not yet. A new host-compiled
+  check of the handler in `tests/firmware-tests.sh`.
+- Upstream report drafts for 0015-0019 and the defects real firmware
+  keeps: `docs/UPSTREAM-REPORTS.md`.
+
 ## edk2-stable202611-r3
 
 Eleven more patches (0006-0016): console and input fixes (the PS/2

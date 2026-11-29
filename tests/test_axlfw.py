@@ -15,6 +15,7 @@ import lzma
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -31,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 from typing import cast  # noqa: E402
 
-from axlfw import boot, checks, fv, guard, install, isa, licenses, netfs, release, tpm, volinfo  # noqa: E402
+from axlfw import boot, checks, fv, guard, install, isa, licenses, netfs, release, tpm, volinfo, vt  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FS = "7BD9DDF7-8B83-488E-AEC9-24C78610289C"
@@ -264,6 +265,9 @@ class PatchCheckTests(unittest.TestCase):
                 "0014-aarch64-tpm-pei-map.patch",
                 "0015-reconnect-rng.patch",
                 "0016-pcd-lock-hii.patch",
+                "0017-terminal-pending-wrap.patch",
+                "0018-mnp-rx-budget.patch",
+                "0019-virtio-tablet-syn.patch",
             ),
         )
 
@@ -1157,10 +1161,17 @@ def serve(srv):
     c, _ = srv.accept()
     held.append(c)
     out("tcphold: accepted\r\n")
-    data = b""
-    while len(data) < 6:
-        data += c.recv(6 - len(data))
-    out(f"tcphold: received {len(data)} bytes\r\n")
+    first = True
+    while True:
+        data = b""
+        while len(data) < 6:
+            got = c.recv(6 - len(data))
+            if not got:
+                return
+            data += got
+        if first or mode != "deaf":
+            out(f"tcphold: received {len(data)} bytes\r\n")
+        first = False
 prompt()
 line = b""
 while (c := os.read(0, 1)):
@@ -1231,6 +1242,60 @@ class NetFsTests(unittest.TestCase):
                 "fake: reconnect -r did not return within 1 s while TcpHold held an accepted connection"
                 " (sockets [('A1', '0.0.0.0'), ('A2', '10.0.2.2')])",
             )
+
+    def test_rx_burst_measured(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            port = netfs.free_port()
+            took: list[float] = []
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink:
+                sink.bind(("127.0.0.1", 0))
+                udp = int(sink.getsockname()[1])
+                g = self.guest(t, "returns", port)
+                netfs.tcp_reconnect(g, port, bound=2, connected=lambda c: took.append(netfs.rx_burst(g, c, udp, 3, 2)))
+                got = [sink.recv(100) for _ in range(3)]
+            self.assertEqual(got, [netfs.RX_BURST_DATAGRAM] * 3)
+            self.assertEqual(len(took), 1)
+            self.assertLess(took[0], 2)
+
+    def test_rx_burst_never_received(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            port = netfs.free_port()
+            g = self.guest(t, "deaf", port)
+            with self.assertRaises(boot.BootError) as cm:
+
+                def burst(c: socket.socket) -> None:
+                    netfs.rx_burst(g, c, netfs.free_udp_port(), 3, 1)
+
+                netfs.tcp_reconnect(g, port, bound=2, connected=burst)
+            self.assertEqual(
+                str(cm.exception).split("\n")[0],
+                "fake: no TcpHold receiving 6 bytes behind 3 datagrams within 1 s; console ends:",
+            )
+
+    def test_check_tcp_says_a_burst_failure_is_0018s(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            for name in ("code.fd", "vars.fd", "Shell_X64.efi", "TcpHold.efi"):
+                (d / name).write_bytes(b"x")
+            s = boot.ImageSet("x64", "DEBUG", d / "code.fd", d / "vars.fd", d / "Shell_X64.efi", "")
+
+            def fake(*a: object, **_: object) -> list[str]:
+                return [sys.executable, "-c", _FAKE_NETFS, "deaf", str(a[4])]
+
+            with mock.patch.object(netfs, "tcp_argv", side_effect=fake), mock.patch.object(netfs, "BOUND", 2.0):
+                r = netfs.check_tcp(s, d / "TcpHold.efi", None, d / "work", 5)
+            self.assertEqual(
+                r.problems,
+                ["x64 DEBUG: the receive burst check (patch 0018): x64-debug-tcp: no TcpHold receiving 6 bytes behind"
+                 f" {netfs.RX_BURST_FRAMES} datagrams within 2 s; console ends:"],
+            )
+            self.assertEqual(r.facts, {"tcp_reconnect": True, "rx_burst": {"frames": netfs.RX_BURST_FRAMES, "seconds": None}})
+
+    def test_tcp_argv_forwards_udp(self) -> None:
+        s = boot.ImageSet("x64", "DEBUG", Path("c"), Path("v"), Path("s"), "")
+        argv = netfs.tcp_argv(None, s, Path("vv"), Path("e"), 1234, udp_port=4321)
+        self.assertIn("user,id=n0,hostfwd=tcp:127.0.0.1:1234-:5555,hostfwd=udp:127.0.0.1:4321-:5556", argv)
+        self.assertIn("user,id=n0,hostfwd=tcp:127.0.0.1:1234-:5555", netfs.tcp_argv(None, s, Path("vv"), Path("e"), 1234))
 
     def test_tcp_socket_lingers(self) -> None:
         with tempfile.TemporaryDirectory() as t:
@@ -3578,6 +3643,57 @@ class BuildShTests(unittest.TestCase):
                 assert found is not None
                 (Path(t) / tool).symlink_to(found)
             self.assertEqual(self._default_jobs([], t), (0, "4\n", ""))
+
+
+class VtTests(unittest.TestCase):
+    """lib/axlfw/vt.py: the terminal the serial console's checks render with."""
+
+    def test_text_wraps_only_at_the_next_printable(self) -> None:
+        t = vt.Screen(4, 3)
+        t.feed(b"abcd")
+        self.assertEqual((t.row, t.col, t.pending), (0, 3, True))
+        t.feed(b"e")
+        self.assertEqual(t.rows(), ["abcd", "e", ""])
+        self.assertEqual((t.row, t.col, t.pending), (1, 1, False))
+
+    def test_a_cursor_move_after_the_bottom_right_cell_does_not_scroll(self) -> None:
+        t = vt.Screen(4, 2)
+        t.feed(b"1\r\nwxyz\x1b[2;2HQ")
+        self.assertEqual(t.rows(), ["1", "wQyz"])
+
+    def test_cr_lf_after_the_bottom_right_cell_scrolls_once(self) -> None:
+        t = vt.Screen(4, 2)
+        t.feed(b"1\r\nwxyz\r\nk")
+        self.assertEqual(t.rows(), ["wxyz", "k"])
+
+    def test_the_immediate_control_scrolls_at_the_last_cell(self) -> None:
+        t = vt.Screen(4, 2, deferred_wrap=False)
+        t.feed(b"1\r\nwxyz\x1b[2;2HQ")
+        self.assertEqual(t.rows(), ["wxyz", " Q"])
+
+    def test_escapes_clear_move_and_attributes(self) -> None:
+        t = vt.Screen(6, 2)
+        t.feed(b"abcdef\x1b[0m\x1b[37m\x1b[40m\x1b[?25l\x1b[1;3H\x1b[K\x1b[2;1Hxy\x1b[001D\x1b[002Cz")
+        self.assertEqual(t.rows(), ["ab", "xy z"])
+        t.feed(b"\x1b[2J")
+        self.assertEqual(t.rows(), ["", ""])
+        self.assertEqual((t.row, t.col), (1, 4))
+
+    def test_wrap_problem(self) -> None:
+        self.assertIsNone(boot.wrap_problem(["a", "b"], ["a", "b"]))
+        self.assertEqual(boot.wrap_problem(["a", "x", "c"], ["a", "b", "c"]), "the serial screen's row -2 is 'x', not 'b'")
+
+    def test_utf8_and_backspace(self) -> None:
+        t = vt.Screen(6, 1)
+        t.feed("a\u2500b\x08c".encode())
+        self.assertEqual(t.rows(), ["a\u2500c"])
+
+    def test_a_sequence_split_across_feeds(self) -> None:
+        t = vt.Screen(6, 2)
+        t.feed(b"ab\x1b[2")
+        t.feed(b";3Hc\xe2\x94")
+        t.feed(b"\x80")
+        self.assertEqual(t.rows(), ["ab", "  c\u2500"])
 
 
 if __name__ == "__main__":

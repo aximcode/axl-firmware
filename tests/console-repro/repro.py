@@ -23,6 +23,13 @@ AARCH64/Probe.efi, built by build-probe.sh beside this file). The items (DESIGN 
                      aarch64: with bootindex=0 on the boot disk, two
                      SerialIo handles before any connect (patch 0005)
     del-backspace    `echo abX`, DEL, `c` prints abc (AARCH64 VT-UTF8)
+    tablet           virtio-tablet-pci moved along the diagonal, 2000 QMP
+                     frames of X equal to Y: Probe.efi's GetState () reads
+                     states, and never X and Y apart (patch 0019; the
+                     latch itself is tests/virtio-tablet/'s, on the host)
+    wrap-scroll      a 504-character `echo` typed at the bottom of a 160x42
+                     console: the serial screen (lib/axlfw/vt.py) holds the
+                     input line and its output wrapped whole (patch 0017)
 
 Exit status 0 when every item showed the fixed behaviour, 1 otherwise.
 """
@@ -31,9 +38,11 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -227,6 +236,65 @@ def delete_absent(r: Run, share: Path) -> None:
     r.fixed = all(x.startswith("Not Found") for x in results) and left == ["marker.txt", "probe.efi"]
 
 
+TABLET_FRAMES = 2000
+_TABLET = re.compile(r"tablet done: states (\d+) torn (\d+) last (\d+),(\d+) first-torn (\d+),(\d+)")
+
+
+def qmp(sock: socket.socket, path: Path) -> Callable[[str, dict[str, object]], dict[str, object]]:
+    """sock connected to QMP at path, capabilities negotiated; a function
+    that runs one command and returns its reply (events passed over)."""
+    sock.connect(str(path))
+    reader = sock.makefile("rb")
+    reader.readline()  # the greeting
+
+    def run(command: str, arguments: dict[str, object]) -> dict[str, object]:
+        sock.sendall(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+        while True:
+            reply: dict[str, object] = json.loads(reader.readline())
+            if "event" not in reply:
+                return reply
+
+    run("qmp_capabilities", {})
+    return run
+
+
+def tablet(r: Run, qmp_path: Path) -> None:
+    """Patch 0019: a tablet's frame reaches GetState () whole."""
+    r.g.prompt()
+    with socket.socket(socket.AF_UNIX) as sock:
+        run = qmp(sock, qmp_path)
+        r.g.send("fs0:\\probe.efi tablet 20\r")
+        r.g.expect(re.compile(r"tablet ready"), "probe's tablet")
+        for i in range(1, TABLET_FRAMES + 1):
+            value = (i * 16) % 32768
+            axes = [{"type": "abs", "data": {"axis": a, "value": value}} for a in ("x", "y")]
+            reply = run("input-send-event", {"events": axes})
+            if "error" in reply:
+                r.say(f"input-send-event: {reply['error']}")
+                return
+    m = r.g.expect(_TABLET, "probe's tablet states", 60)
+    states, torn, x, y, tx, ty = (int(v) for v in m.groups())
+    r.say(f"{TABLET_FRAMES} frames sent: {states} states read, {torn} torn (first {tx},{ty}), last {x},{y}")
+    # QEMU scales the values to the device's range: X equal to Y is the test.
+    r.fixed = states > 0 and torn == 0 and x == y > 0
+
+
+def wrap_scroll(r: Run) -> None:
+    """Patch 0017: a line that wraps at the bottom row, then a cursor move."""
+    r.g.prompt()
+    try:
+        rows, expected = boot.wrap_scroll(r.g)
+    except boot.BootError as err:
+        r.say(str(err).splitlines()[0])
+        return
+    problem = boot.wrap_problem(rows, expected)
+    if problem is not None:
+        r.say(problem)
+    r.fixed = problem is None
+    if r.fixed:
+        r.say(f"the last {len(expected)} rows are the input line and its output, wrapped whole")
+
+
 ITEMS: dict[str, tuple[tuple[str, ...], Callable[..., None]]] = {
     "ps2-mouse": (("x64",), ps2_mouse),
     "ctrl-s": (("x64", "aarch64"), ctrl_s),
@@ -236,6 +304,8 @@ ITEMS: dict[str, tuple[tuple[str, ...], Callable[..., None]]] = {
     "pci-serial-bootindex": (("aarch64",), pci_serial),
     "pci-serial-no-bootindex": (("aarch64",), pci_serial),
     "del-backspace": (("x64", "aarch64"), del_backspace),
+    "tablet": (("x64", "aarch64"), tablet),
+    "wrap-scroll": (("x64", "aarch64"), wrap_scroll),
 }
 
 
@@ -259,8 +329,11 @@ def run_item(item: str, arch: str, a: argparse.Namespace) -> Run | str:
         extra: list[str] = []
         fsd: subprocess.Popen[bytes] | None = None
         share = t / "share"
+        qmp_path = Path(socks) / "qmp.sock"
         if item == "wheel":
             extra = ["-device", "virtio-mouse-pci"]
+        elif item == "tablet":
+            extra = ["-device", "virtio-tablet-pci", "-qmp", f"unix:{qmp_path},server=on,wait=off"]
         elif item.startswith("pci-serial"):
             extra = ["-chardev", "null,id=pciser", "-device", "pci-serial,chardev=pciser"]
             if item == "pci-serial-bootindex":
@@ -292,6 +365,8 @@ def run_item(item: str, arch: str, a: argparse.Namespace) -> Run | str:
             _, body = ITEMS[item]
             if item == "delete-absent":
                 body(r, share)
+            elif item == "tablet":
+                body(r, qmp_path)
             else:
                 body(r)
         except boot.BootError as err:

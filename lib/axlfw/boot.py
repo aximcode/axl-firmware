@@ -45,6 +45,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from axlfw import vt
+
 NV_GUID = "7f1e3a52-6b0d-4c8e-9a27-5d4b1c3e2f60"
 NV_NAME = "AxlFirmwareNvCheck"
 GOP_DEFAULT = (1280, 800)
@@ -269,6 +271,18 @@ class Guest:
         """The console between two positions (a mark, a match's start)."""
         with self._cond:
             return self._text[start:end]
+
+    def raw(self, start: int = 0) -> bytes:
+        """The console's bytes as QEMU wrote them, escapes and all, from start
+        (a value of raw_end)."""
+        with self._cond:
+            return bytes(self._raw[start:])
+
+    @property
+    def raw_end(self) -> int:
+        """The end of the console's bytes so far: a position for raw()."""
+        with self._cond:
+            return len(self._raw)
 
     def send(self, text: str) -> None:
         """Type text on the console."""
@@ -574,6 +588,53 @@ def del_backspace(g: Guest) -> None:
         raise BootError(msg)
 
 
+# The pending-wrap check (patch 0017, DESIGN §4.42): the console's size, and
+# the line typed at its bottom row, as axl-sdk's console-visual `echo-long`.
+WRAP_COLS, WRAP_LINES = 160, 42
+WRAP_TEXT = " ".join(f"w{n:03d}" for n in range(100))
+
+
+def _wrapped(line: str, cols: int) -> list[str]:
+    return [line[i : i + cols].rstrip(" ") for i in range(0, len(line), cols)]
+
+
+def wrap_scroll(g: Guest) -> tuple[list[str], list[str]]:
+    """At the prompt: `mode 160 42`, `cls`, Enter until the prompt is on the
+    bottom row, then `echo WRAP_TEXT` typed key by key (an input line four
+    rows long, which scrolls as it is typed, the Shell's line editor moving
+    the cursor after each key). Returns the last rows of the serial screen
+    (lib/axlfw/vt.py, a DEC terminal's pending wrap) and what they must be:
+    the input line and the echo's output, each wrapped whole, and the
+    prompt. A terminal that is told nothing of a wrap TerminalDxe counted
+    is a row behind it, and the rows differ (DESIGN §4.42).
+    """
+    g.command(f"mode {WRAP_COLS} {WRAP_LINES}")
+    prompts = _PROMPT.findall(g.output(0, g.end))
+    prompt = prompts[-1] if prompts else "Shell> "
+    start = g.raw_end
+    g.command("cls")
+    for _ in range(WRAP_LINES + 2):
+        g.command("")
+    line = f"echo {WRAP_TEXT}"
+    out = g.command(line)
+    if WRAP_TEXT not in out.replace("\n", ""):
+        msg = f"{g.name}: `echo` of {len(WRAP_TEXT)} characters printed {out[:200]!r}"
+        raise BootError(msg)
+    screen = vt.Screen(WRAP_COLS, WRAP_LINES)
+    screen.feed(g.raw(start))
+    expected = [*_wrapped(prompt + line, WRAP_COLS), *_wrapped(WRAP_TEXT, WRAP_COLS), prompt.rstrip(" ")]
+    return screen.rows()[-len(expected) :], expected
+
+
+def wrap_problem(rows: list[str], expected: list[str]) -> str | None:
+    """What differs between wrap_scroll's rows and what they must be: the
+    first row that differs, counted from the bottom, or None."""
+    for i, (got, want) in enumerate(zip(rows, expected)):
+        if got != want:
+            return f"the serial screen's row {i - len(expected)} is {got!r}, not {want!r}"
+    return None
+
+
 # --- end of r3 console: the Ctrl-S boot check --------------------------------
 
 
@@ -792,12 +853,22 @@ def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Re
         attempt("ctrl-c", [], ctrl_c)
 
         # --- r3 console: DEL is Backspace (VT-UTF8); Ctrl-S pauses, a key resumes (patch 0007) ---
+        # r4: a line wrapped at the bottom row, then a cursor move (patch 0017).
+        result.facts["serial_wrap"] = False
+
         def ctrl_s(g: Guest) -> None:
             g.prompt()
             try:
                 del_backspace(g)
             except BootError as err:
                 result.problems.append(f"{s.arch} {s.flavour}: {err}")
+            try:
+                problem = wrap_problem(*wrap_scroll(g))
+            except BootError as err:
+                problem = str(err)
+            result.facts["serial_wrap"] = problem is None
+            if problem is not None:
+                result.problems.append(f"{s.arch} {s.flavour}: the serial wrap check (patch 0017): {problem}")
             ctrl_s_pause(g)
 
         attempt("ctrl-s", [], ctrl_s)

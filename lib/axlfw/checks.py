@@ -334,6 +334,9 @@ REQUIRED_PATCHES = (
     "0014-aarch64-tpm-pei-map.patch",
     "0015-reconnect-rng.patch",
     "0016-pcd-lock-hii.patch",
+    "0017-terminal-pending-wrap.patch",
+    "0018-mnp-rx-budget.patch",
+    "0019-virtio-tablet-syn.patch",
 )
 # The files a compiler reads: these must be compiled from the patched copy.
 _COMPILED = (".c", ".h", ".S", ".nasm", ".asm")

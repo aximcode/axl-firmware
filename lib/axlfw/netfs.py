@@ -44,6 +44,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from axlfw import boot
@@ -56,6 +57,14 @@ FLAVOURS = ("DEBUG", "RELEASE")
 # AlmaLinux 10 x86_64, QEMU 10.0.0; X64 under KVM, AARCH64 under TCG);
 # without them, never.
 BOUND = 60.0
+# The receive burst (patch 0018): RX_BURST_FRAMES datagrams to a UDP port
+# nothing listens on, then 6 bytes for TcpHold, which must arrive within
+# RX_BURST_BOUND seconds of the burst's end.
+RX_BURST_PORT = 5556
+RX_BURST_FRAMES = 150
+RX_BURST_DATAGRAM = bytes(64)
+RX_BURST_BOUND = 0.2
+RX_BURST_SETTLE = 0.1
 TCP4_GUID = "65530BC7-A359-410F-B010-5AADC7EC2B62"
 PORT = 5555
 # The share's file: 3000 bytes VfsRace reads, and the Shell's `ls` shows.
@@ -129,6 +138,13 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def free_udp_port() -> int:
+    """A free UDP port on the loopback."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
 def reconnect(g: boot.Guest, bound: float = BOUND) -> float | None:
     """`reconnect -r`; the seconds it took, or None if it never returned."""
     start = time.monotonic()
@@ -159,10 +175,39 @@ def load_tcphold(g: boot.Guest) -> None:
         raise boot.BootError(msg)
 
 
-def tcp_reconnect(g: boot.Guest, port: int, bound: float = BOUND) -> tuple[float, list[tuple[str, str]]]:
+def rx_burst(
+    g: boot.Guest, client: socket.socket, udp_port: int, frames: int = RX_BURST_FRAMES, bound: float = BOUND
+) -> float:
+    """frames UDP datagrams sent at once to the guest's RX_BURST_PORT (no
+    listener: the guest drops them), RX_BURST_SETTLE seconds for QEMU's
+    user network to queue them all for the NIC (it reads a UDP socket a
+    datagram per poll, a TCP socket's bytes at once: without the wait the
+    6 bytes could overtake them), then 6 bytes on client, TcpHold's
+    accepted connection. Returns the seconds from that send to TcpHold's
+    `received 6 bytes`: how long the guest took to take what was still
+    ahead of them (patch 0018). BootError if it does not come within bound.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+        for _ in range(frames):
+            u.sendto(RX_BURST_DATAGRAM, ("127.0.0.1", udp_port))
+    time.sleep(RX_BURST_SETTLE)
+    start = time.monotonic()
+    client.sendall(b"burst\n")
+    g.expect(re.compile(r"tcphold: received 6 bytes"), f"TcpHold receiving 6 bytes behind {frames} datagrams", bound)
+    return time.monotonic() - start
+
+
+def tcp_reconnect(
+    g: boot.Guest,
+    port: int,
+    bound: float = BOUND,
+    connected: Callable[[socket.socket], None] | None = None,
+) -> tuple[float, list[tuple[str, str]]]:
     """TcpHold holding an accepted connection, then `reconnect -r`.
 
-    Returns the seconds it took and TcpHold's sockets before it. BootError
+    connected, when given, is called with the host's end of the accepted
+    connection once TcpHold has received its first 6 bytes. Returns the
+    seconds `reconnect -r` took and TcpHold's sockets before it. BootError
     when it does not return within bound, a socket outlives it, or the
     network does not work after it.
     """
@@ -171,6 +216,8 @@ def tcp_reconnect(g: boot.Guest, port: int, bound: float = BOUND) -> tuple[float
         client.sendall(b"hello\n")
         g.expect(re.compile(r"tcphold: accepted"), "TcpHold accepting the host's connection", 30)
         g.expect(re.compile(r"tcphold: received 6 bytes"), "TcpHold receiving 6 bytes", 30)
+        if connected is not None:
+            connected(client)
         before = tcphold_sockets(g.command(f"dh -p {TCP4_GUID}"))
         if len(before) != 2:
             msg = f"{g.name}: TcpHold's sockets before reconnect -r are {before}, not a listener and one accepted"
@@ -254,14 +301,22 @@ def esp_with(s: boot.ImageSet, t: Path, files: list[Path]) -> tuple[Path, Path]:
 
 
 def tcp_argv(
-    qemu_dir: Path | None, s: boot.ImageSet, vars_copy: Path, esp: Path, port: int, cpu: str = boot.AARCH64_CPU
+    qemu_dir: Path | None,
+    s: boot.ImageSet,
+    vars_copy: Path,
+    esp: Path,
+    port: int,
+    cpu: str = boot.AARCH64_CPU,
+    udp_port: int | None = None,
 ) -> list[str]:
     """The boot checks' command line with a user-mode NIC forwarding the
-    host's port to the guest's 5555, and a virtio-rng (cpu: AARCH64's)."""
+    host's port to the guest's 5555 (and udp_port, when given, to its UDP
+    RX_BURST_PORT), and a virtio-rng (cpu: AARCH64's)."""
+    udp = f",hostfwd=udp:127.0.0.1:{udp_port}-:{RX_BURST_PORT}" if udp_port is not None else ""
     return [
         *boot.qemu_argv(qemu_dir, s, vars_copy, esp, cpu),
         "-netdev",
-        f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:{PORT}",
+        f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:{PORT}{udp}",
         "-device",
         "virtio-net-pci,netdev=n0,romfile=",
         "-device",
@@ -324,7 +379,9 @@ def stop(proc: subprocess.Popen[bytes]) -> None:
 def check_tcp(s: boot.ImageSet, tcphold: Path, qemu_dir: Path | None, workdir: Path, timeout: float) -> boot.Result:
     """s's TCP boot: `reconnect -r` with an accepted connection held.
 
-    The result's facts: {"tcp_reconnect": bool}.
+    The result's facts: {"tcp_reconnect": bool, "rx_burst": {"frames":
+    RX_BURST_FRAMES, "seconds": rx_burst's, or None when it did not run or
+    the bytes never came}} (patch 0018; a problem above RX_BURST_BOUND).
     """
     result = boot.Result()
     result.facts["tcp_reconnect"] = False
@@ -333,14 +390,35 @@ def check_tcp(s: boot.ImageSet, tcphold: Path, qemu_dir: Path | None, workdir: P
     with tempfile.TemporaryDirectory(dir=workdir) as tmp, tempfile.TemporaryDirectory(prefix="axlfw-") as socks:
         esp, vars_copy = esp_with(s, Path(tmp), [tcphold])
         port = free_port()
+        udp_port = free_udp_port()
+        argv = tcp_argv(qemu_dir, s, vars_copy, esp, port, udp_port=udp_port)
         try:
-            g = boot.Guest(tcp_argv(qemu_dir, s, vars_copy, esp, port), workdir, Path(socks), tag, timeout)
+            g = boot.Guest(argv, workdir, Path(socks), tag, timeout)
         except boot.BootError as err:
             result.problems.append(f"{s.arch} {s.flavour}: {err}")
             return result
+
+        burst_facts: dict[str, object] = {"frames": RX_BURST_FRAMES, "seconds": None}
+        result.facts["rx_burst"] = burst_facts
+
+        def burst(client: socket.socket) -> None:
+            # Its own problem, not the reconnect's, and the reconnect goes on.
+            what = f"{s.arch} {s.flavour}: the receive burst check (patch 0018)"
+            try:
+                took = rx_burst(g, client, udp_port, bound=BOUND)
+            except (boot.BootError, OSError) as err:
+                result.problems.append(f"{what}: {str(err).splitlines()[0]}")
+                return
+            burst_facts["seconds"] = round(took, 3)
+            if took > RX_BURST_BOUND:
+                result.problems.append(
+                    f"{what}: 6 bytes behind {RX_BURST_FRAMES} datagrams took {took:.2f} s, more than"
+                    f" {RX_BURST_BOUND} s"
+                )
+
         try:
             g.prompt()
-            tcp_reconnect(g, port)
+            tcp_reconnect(g, port, connected=burst)
             result.facts["tcp_reconnect"] = True
         except (boot.BootError, OSError) as err:
             result.problems.append(f"{s.arch} {s.flavour}: the TCP reconnect check (patch 0013): {err}")

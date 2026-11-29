@@ -195,6 +195,18 @@ copied by hand (`--from <path> --sha256 <hex>`) where there is no network.
 - **From r3, virtio-fs file calls are serialized at TPL_CALLBACK**
   (patch 0011), as FAT's are: file I/O from a timer or event callback is
   safe beside the Shell's; a call above TPL_CALLBACK ASSERTs on DEBUG.
+- **From r4, a serial screen wraps as its terminal does** (patch 0017).
+  A DEC terminal (xterm, xterm.js, avt, pyte) defers a wrap at the last
+  column; r3 and earlier counted it at once, so a line that filled the
+  bottom row followed by a cursor move (the Shell's line editor, after
+  each key) left the serial screen a row behind. r4 writes CR LF before
+  such a move: text that wraps is the same bytes in the log; writing the
+  bottom-right cell and then moving the cursor scrolls the serial screen,
+  as the GOP screen always did.
+- **From r4, an idle network stack takes up to 64 frames a 10 ms tick**
+  (patch 0018), not one: a burst no longer delays every later frame by
+  its length at 100 frames a second. Network timing changes: re-run a
+  network suite on r4 before pinning it.
 - **No Shell fallback.** With no bootable disk, the firmware does not start the
   embedded Shell; boot your own disk, or put `Shell_<ARCH>.efi` on it.
 

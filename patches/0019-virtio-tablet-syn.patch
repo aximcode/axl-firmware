@@ -1,0 +1,168 @@
+Subject: [PATCH] OvmfPkg/VirtioInputDxe: publish a tablet's state at SYN_REPORT, whole
+
+A virtio-input device sends a move as a frame of events (ABS_X, ABS_Y,
+the buttons) closed by EV_SYN/SYN_REPORT, as evdev does; QEMU queues a
+frame's events and puts them on the ring at its SYN_REPORT, one used
+entry each. VirtioTabletHandleEvent() wrote each event straight into the
+state GetState() returns and set AbsPointerReady on each, and EV_SYN was
+ignored. So a GetState() between a frame's events (the driver's timer
+taking the ring while QEMU fills it) returned a position whose X had
+moved and whose Y had not yet: a point the pointer never was at.
+
+The tablet now gathers a frame's events in AbsPointerFrame and copies it
+to AbsPointerState, setting AbsPointerReady, at the frame's SYN_REPORT;
+the dispatcher passes EV_SYN to the tablet. Reset and Init clear the
+frame too. The relative mouse is unchanged: its deltas add up, so a
+frame read in two parts loses nothing.
+
+axl-firmware's patch against edk2-stable202611, applied after
+0018-mnp-rx-budget.patch to a copy of the packages it touches.
+
+---
+diff --git a/OvmfPkg/VirtioInputDxe/VirtioInput.c b/OvmfPkg/VirtioInputDxe/VirtioInput.c
+index 1283a7f..7947fb2 100644
+--- a/OvmfPkg/VirtioInputDxe/VirtioInput.c
++++ b/OvmfPkg/VirtioInputDxe/VirtioInput.c
+@@ -408,7 +408,11 @@ VirtioInputGetDeviceData (
+ 
+     switch (Event.Type) {
+       case EV_SYN:
+-        // Sync event received
++        // Sync event received: the end of a frame
++        if (Dev->HasTablet) {
++          VirtioTabletHandleEvent (Dev, &Event);
++        }
++
+         break;
+ 
+       case EV_KEY:
+diff --git a/OvmfPkg/VirtioInputDxe/VirtioInput.h b/OvmfPkg/VirtioInputDxe/VirtioInput.h
+index 73286cc..b2d26ed 100644
+--- a/OvmfPkg/VirtioInputDxe/VirtioInput.h
++++ b/OvmfPkg/VirtioInputDxe/VirtioInput.h
+@@ -115,6 +115,13 @@ typedef struct {
+   EFI_ABSOLUTE_POINTER_MODE            AbsPointerMode;
+   EFI_ABSOLUTE_POINTER_STATE           AbsPointerState;
+   BOOLEAN                              AbsPointerReady;
++  //
++  // The state the events since the last SYN_REPORT make, and whether any
++  // changed it: a frame (X, Y, the buttons) is published to
++  // AbsPointerState whole, at its SYN_REPORT, as evdev does.
++  //
++  EFI_ABSOLUTE_POINTER_STATE           AbsPointerFrame;
++  BOOLEAN                              AbsPointerFrameChanged;
+ } VIRTIO_INPUT_DEV;
+ 
+ // Helper functions to extract VIRTIO_INPUT_DEV structure pointers
+diff --git a/OvmfPkg/VirtioInputDxe/VirtioKeyCodes.h b/OvmfPkg/VirtioInputDxe/VirtioKeyCodes.h
+index 3129abe..879c730 100644
+--- a/OvmfPkg/VirtioInputDxe/VirtioKeyCodes.h
++++ b/OvmfPkg/VirtioInputDxe/VirtioKeyCodes.h
+@@ -21,6 +21,11 @@
+ #define EV_REL  0x02
+ #define EV_ABS  0x03
+ 
++/*
++ * EV_SYN codes
++ */
++#define SYN_REPORT  0x00
++
+ /*
+  * Keys and buttons
+  */
+diff --git a/OvmfPkg/VirtioInputDxe/VirtioTablet.c b/OvmfPkg/VirtioInputDxe/VirtioTablet.c
+index 26996c7..92735fa 100644
+--- a/OvmfPkg/VirtioInputDxe/VirtioTablet.c
++++ b/OvmfPkg/VirtioInputDxe/VirtioTablet.c
+@@ -47,23 +47,36 @@ VirtioTabletHandleEvent (
+   )
+ {
+   switch (Event->Type) {
++    case EV_SYN:
++      //
++      // The end of a frame: publish it whole, so that GetState () never
++      // returns a position whose X has moved and whose Y has not yet.
++      //
++      if ((Event->Code == SYN_REPORT) && Dev->AbsPointerFrameChanged) {
++        CopyMem (&Dev->AbsPointerState, &Dev->AbsPointerFrame, sizeof (Dev->AbsPointerState));
++        Dev->AbsPointerFrameChanged = FALSE;
++        Dev->AbsPointerReady        = TRUE;
++      }
++
++      break;
++
+     case EV_KEY:
+       switch (Event->Code) {
+         case BTN_TOUCH:
+         case BTN_LEFT:
+           if (Event->Value == KEY_PRESSED) {
+-            Dev->AbsPointerState.ActiveButtons |= (UINT32)EFI_ABSP_TouchActive;
++            Dev->AbsPointerFrame.ActiveButtons |= (UINT32)EFI_ABSP_TouchActive;
+           } else {
+-            Dev->AbsPointerState.ActiveButtons &= ~(UINT32)EFI_ABSP_TouchActive;
++            Dev->AbsPointerFrame.ActiveButtons &= ~(UINT32)EFI_ABSP_TouchActive;
+           }
+ 
+           break;
+ 
+         case BTN_RIGHT:
+           if (Event->Value == KEY_PRESSED) {
+-            Dev->AbsPointerState.ActiveButtons |= (UINT32)EFI_ABS_AltActive;
++            Dev->AbsPointerFrame.ActiveButtons |= (UINT32)EFI_ABS_AltActive;
+           } else {
+-            Dev->AbsPointerState.ActiveButtons &= ~(UINT32)EFI_ABS_AltActive;
++            Dev->AbsPointerFrame.ActiveButtons &= ~(UINT32)EFI_ABS_AltActive;
+           }
+ 
+           break;
+@@ -72,24 +85,24 @@ VirtioTabletHandleEvent (
+           break;
+       }
+ 
+-      Dev->AbsPointerReady = TRUE;
++      Dev->AbsPointerFrameChanged = TRUE;
+       break;
+ 
+     case EV_ABS:
+       switch (Event->Code) {
+         case ABS_X:
+-          Dev->AbsPointerState.CurrentX = Event->Value;
++          Dev->AbsPointerFrame.CurrentX = Event->Value;
+           break;
+ 
+         case ABS_Y:
+-          Dev->AbsPointerState.CurrentY = Event->Value;
++          Dev->AbsPointerFrame.CurrentY = Event->Value;
+           break;
+ 
+         default:
+           break;
+       }
+ 
+-      Dev->AbsPointerReady = TRUE;
++      Dev->AbsPointerFrameChanged = TRUE;
+       break;
+ 
+     default:
+@@ -114,7 +127,9 @@ VirtioTabletReset (
+ 
+   OldTpl = gBS->RaiseTPL (TPL_NOTIFY);
+   ZeroMem (&Dev->AbsPointerState, sizeof (Dev->AbsPointerState));
+-  Dev->AbsPointerReady = FALSE;
++  ZeroMem (&Dev->AbsPointerFrame, sizeof (Dev->AbsPointerFrame));
++  Dev->AbsPointerFrameChanged = FALSE;
++  Dev->AbsPointerReady        = FALSE;
+   gBS->RestoreTPL (OldTpl);
+ 
+   return EFI_SUCCESS;
+@@ -262,7 +277,9 @@ VirtioTabletInit (
+   Dev->AbsPointerMode.Attributes   = EFI_ABSP_SupportsAltActive;
+ 
+   ZeroMem (&Dev->AbsPointerState, sizeof (Dev->AbsPointerState));
+-  Dev->AbsPointerReady = FALSE;
++  ZeroMem (&Dev->AbsPointerFrame, sizeof (Dev->AbsPointerFrame));
++  Dev->AbsPointerFrameChanged = FALSE;
++  Dev->AbsPointerReady        = FALSE;
+ 
+   //
+   // Setup the WaitForInput event

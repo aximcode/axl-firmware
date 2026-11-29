@@ -1,0 +1,68 @@
+Subject: [PATCH] NetworkPkg/MnpDxe: take up to 64 frames a poll tick, not one
+
+MnpSystemPoll(), the 10 ms timer that receives for a stack nobody polls
+(an idle Shell, a resident driver waiting for a connection), called
+MnpReceivePacket() once, and MnpReceivePacket() takes one frame from the
+SNP. So an idle guest took at most 100 frames a second: a burst (a
+storm's retransmitted SYNs, a flood of datagrams) waited in the NIC's
+ring and the host's queue behind it for seconds, and every frame meant
+for the guest waited behind it. Measured under QEMU with virtio-net:
+99.3-100.0 frames a second sent back while a backlog drained.
+
+MnpSystemPoll() now calls MnpReceivePacket() until it fails (EFI_NOT_READY:
+the SNP holds no more) or MNP_SYS_POLL_RX_BUDGET (64) frames were taken,
+then dispatches the DPCs once, as before. The budget keeps a flood from
+holding TPL_CALLBACK for long, as Linux NAPI's poll weight does; 64 a
+tick is 6400 frames a second. Each instance's queue (256 frames) and the
+net buffers (grown on demand) take a tick's frames. Mnp->Poll() is
+unchanged: its caller loops.
+
+axl-firmware's patch against edk2-stable202611, applied after
+0017-terminal-pending-wrap.patch to a copy of the packages it touches.
+
+---
+diff --git a/NetworkPkg/MnpDxe/MnpImpl.h b/NetworkPkg/MnpDxe/MnpImpl.h
+index 1a4fbd5..43247c3 100644
+--- a/NetworkPkg/MnpDxe/MnpImpl.h
++++ b/NetworkPkg/MnpDxe/MnpImpl.h
+@@ -13,6 +13,12 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
+ #define NET_ETHER_FCS_SIZE  4
+ 
+ #define MNP_SYS_POLL_INTERVAL        (10 * TICKS_PER_MS)    // 10 milliseconds
++//
++// The most frames MnpSystemPoll() takes from the SNP in one tick: enough to
++// empty a NIC's receive ring each tick (6400 frames a second), bounded so
++// that a flood cannot hold TPL_CALLBACK for long (as Linux NAPI's weight).
++//
++#define MNP_SYS_POLL_RX_BUDGET  64
+ #define MNP_TIMEOUT_CHECK_INTERVAL   (50 * TICKS_PER_MS)    // 50 milliseconds
+ #define MNP_MEDIA_DETECT_INTERVAL    (500 * TICKS_PER_MS)   // 500 milliseconds
+ #define MNP_TX_TIMEOUT_TIME          (500 * TICKS_PER_MS)   // 500 milliseconds
+diff --git a/NetworkPkg/MnpDxe/MnpIo.c b/NetworkPkg/MnpDxe/MnpIo.c
+index 087c879..9bdd364 100644
+--- a/NetworkPkg/MnpDxe/MnpIo.c
++++ b/NetworkPkg/MnpDxe/MnpIo.c
+@@ -1099,14 +1099,21 @@ MnpSystemPoll (
+   )
+ {
+   MNP_DEVICE_DATA  *MnpDeviceData;
++  UINTN            Count;
+ 
+   MnpDeviceData = (MNP_DEVICE_DATA *)Context;
+   NET_CHECK_SIGNATURE (MnpDeviceData, MNP_DEVICE_DATA_SIGNATURE);
+ 
+   //
+-  // Try to receive packets from Snp.
++  // Receive what the Snp holds, up to the budget: one frame a tick would
++  // let an idle stack take at most 100 frames a second, and a burst would
++  // wait in the NIC (and in the host's queue behind it) for seconds.
+   //
+-  MnpReceivePacket (MnpDeviceData);
++  for (Count = 0; Count < MNP_SYS_POLL_RX_BUDGET; Count++) {
++    if (EFI_ERROR (MnpReceivePacket (MnpDeviceData))) {
++      break;
++    }
++  }
+ 
+   //
+   // Dispatch the DPC queued by the NotifyFunction of rx token's events.

@@ -12,6 +12,12 @@
       EFI_SHELL_PROTOCOL.DeleteFileByName (PATH):
       "delete <PATH>: <status> (0x..)", then whether PATH opens afterwards:
       "exists after: yes" or "exists after: no (<status>)".
+    Probe.efi tablet SECONDS
+      The first EFI_ABSOLUTE_POINTER_PROTOCOL's states for SECONDS, read
+      as fast as GetState () returns them: "tablet ready", then
+      "tablet done: states N torn T last X,Y first-torn X,Y", a state torn
+      when its X and Y differ (the host moves the tablet along the
+      diagonal, X equal to Y, one QMP frame a move; patch 0019).
     Probe.efi wide
       Every serial port's terminal switched to VT100 (ConnectController with
       a VenVt100 node, as TerminalDxe allows), then "wide<" U+0141 U+0158 ">"
@@ -29,6 +35,7 @@
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Protocol/AbsolutePointer.h>
 #include <Protocol/SerialIo.h>
 #include <Protocol/Shell.h>
 #include <Protocol/ShellParameters.h>
@@ -187,6 +194,68 @@ Wide (
   return EFI_SUCCESS;
 }
 
+STATIC
+EFI_STATUS
+Tablet (
+  IN UINTN  Seconds
+  )
+{
+  EFI_STATUS                     Status;
+  EFI_ABSOLUTE_POINTER_PROTOCOL  *AbsPointer;
+  EFI_ABSOLUTE_POINTER_STATE     State;
+  UINT64                         Deadline;
+  UINT64                         Now;
+  UINTN                          States;
+  UINTN                          Torn;
+  UINT64                         LastX;
+  UINT64                         LastY;
+  UINT64                         TornX;
+  UINT64                         TornY;
+
+  Status = gBS->LocateProtocol (&gEfiAbsolutePointerProtocolGuid, NULL, (VOID **)&AbsPointer);
+  if (EFI_ERROR (Status)) {
+    Print (L"tablet none: %r\n", Status);
+    return Status;
+  }
+
+  AbsPointer->Reset (AbsPointer, FALSE);
+  States = 0;
+  Torn   = 0;
+  LastX  = 0;
+  LastY  = 0;
+  TornX  = 0;
+  TornY  = 0;
+  Print (L"tablet ready\n");
+  //
+  // Microseconds, counted by the stalls: GetState () itself takes far less.
+  //
+  Deadline = (UINT64)Seconds * 1000000;
+  for (Now = 0; Now < Deadline; Now += 50) {
+    if (!EFI_ERROR (AbsPointer->GetState (AbsPointer, &State))) {
+      States++;
+      LastX = State.CurrentX;
+      LastY = State.CurrentY;
+      if ((State.CurrentX != State.CurrentY) && (Torn++ == 0)) {
+        TornX = State.CurrentX;
+        TornY = State.CurrentY;
+      }
+    }
+
+    gBS->Stall (50);
+  }
+
+  Print (
+    L"tablet done: states %lu torn %lu last %lu,%lu first-torn %lu,%lu\n",
+    (UINT64)States,
+    (UINT64)Torn,
+    LastX,
+    LastY,
+    TornX,
+    TornY
+    );
+  return EFI_SUCCESS;
+}
+
 /**
   The entry point: one of the commands above, by its first argument.
 
@@ -220,10 +289,14 @@ ProbeMain (
     return Delete (Params->Argv[2]);
   }
 
+  if ((Params->Argc == 3) && (StrCmp (Params->Argv[1], L"tablet") == 0)) {
+    return Tablet (StrDecimalToUintn (Params->Argv[2]));
+  }
+
   if ((Params->Argc == 2) && (StrCmp (Params->Argv[1], L"wide") == 0)) {
     return Wide ();
   }
 
-  Print (L"usage: probe pointer SECONDS | delete PATH | wide\n");
+  Print (L"usage: probe pointer SECONDS | tablet SECONDS | delete PATH | wide\n");
   return EFI_INVALID_PARAMETER;
 }

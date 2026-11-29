@@ -1,11 +1,13 @@
 """Reproducers of r3's patches 0011 (VirtioFsDxe), 0012 (LocalApic EOI)
-and 0013 (TcpDxe), run by hand against any image (DESIGN §4.30-4.32).
+and 0013 (TcpDxe), and r4's 0018 (MnpDxe), run by hand against any image
+(DESIGN §4.30-4.32, §4.43).
 vfs and tcp are the release's own boot checks (lib/axlfw/netfs.py,
 DESIGN §4.38), run here on one image with the evidence of a failure.
 
-    python3 -I tests/repro/repro.py <vfs|tcp|idle> <x64|aarch64> <code.fd> <vars.fd>
+    python3 -I tests/repro/repro.py <vfs|tcp|idle|burst> <x64|aarch64> <code.fd> <vars.fd>
         --shell Shell_<ARCH>.efi --apps <dir from build-apps.sh> --out <dir>
         [--qemu-dir DIR] [--virtiofsd PATH] [--cpu MODEL] [--no-server] [--seconds N]
+        [--rounds N]
 
 Each boots the image on the boot checks' QEMU command line
 (lib/axlfw/boot.py) with the Shell on a FAT boot disk, and prints one
@@ -22,6 +24,11 @@ verdict line:
   usable again (TcpHold loaded again accepts). Without patch 0013 the
   reconnect never returns. --no-server is the control: the same boot and
   reconnect with no server.
+- burst: the tcp boot with a UDP forward too; TcpHold holds a connection,
+  and --rounds times (3 s apart) netfs.RX_BURST_FRAMES datagrams go to a
+  guest port nothing listens on, then 6 bytes for TcpHold: the seconds
+  from that send to TcpHold's `received 6 bytes` (netfs.rx_burst).
+  Without patch 0018 the guest takes one frame per 10 ms tick.
 - idle: KVM's exit counters (HMP `info stats vcpu`) over --seconds of an
   idle Shell, per second; patch 0012 lowers them.
 
@@ -35,6 +42,7 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -134,10 +142,27 @@ def run_tcp(g: boot.Guest, name: str, port: int, server: bool) -> int:
     return 0
 
 
+def run_burst(g: boot.Guest, name: str, port: int, udp_port: int, rounds: int) -> int:
+    """The receive burst, rounds times; 0 when every round is within the bound."""
+    netfs.load_tcphold(g)
+    worst = 0.0
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+        client.sendall(b"hello\n")
+        g.expect(re.compile(r"tcphold: received 6 bytes"), "TcpHold receiving 6 bytes", 30)
+        for n in range(rounds):
+            time.sleep(3)
+            took = netfs.rx_burst(g, client, udp_port)
+            worst = max(worst, took)
+            say(f"{name}: round {n}: 6 bytes behind {netfs.RX_BURST_FRAMES} datagrams in {took:.3f} s")
+    verdict = "GREEN" if worst <= netfs.RX_BURST_BOUND else "RED"
+    say(f"{name}: {verdict} worst {worst:.3f} s (bound {netfs.RX_BURST_BOUND} s)")
+    return 0 if verdict == "GREEN" else 1
+
+
 def main() -> int:
     """Parse the arguments, boot, run the mode."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=("vfs", "tcp", "idle"))
+    ap.add_argument("mode", choices=("vfs", "tcp", "idle", "burst"))
     ap.add_argument("arch", choices=("x64", "aarch64"))
     ap.add_argument("code", type=Path)
     ap.add_argument("vars", type=Path)
@@ -150,6 +175,7 @@ def main() -> int:
     ap.add_argument("--cpu", default=boot.AARCH64_CPU, help="AARCH64's CPU model")
     ap.add_argument("--no-server", action="store_true")
     ap.add_argument("--seconds", type=float, default=20.0)
+    ap.add_argument("--rounds", type=int, default=3)
     a = ap.parse_args()
     mode: str = a.mode
     arch: str = a.arch
@@ -163,6 +189,7 @@ def main() -> int:
         esp, vars_copy = netfs.esp_with(s, t, [apps / netfs.TCP_APP])
         fsd: subprocess.Popen[bytes] | None = None
         port = netfs.free_port()
+        udp_port = netfs.free_udp_port()
         if mode == "vfs":
             if a.virtiofsd is None:
                 say(f"{name}: SETUP no virtiofsd (--virtiofsd, {netfs.VIRTIOFSD_ENV}, PATH or /usr/libexec)")
@@ -178,8 +205,8 @@ def main() -> int:
                 say(f"{name}: SETUP {err}")
                 return 2
             argv = netfs.vfs_argv(a.qemu_dir, s, vars_copy, esp, sock)
-        elif mode == "tcp":
-            argv = netfs.tcp_argv(a.qemu_dir, s, vars_copy, esp, port, a.cpu)
+        elif mode in ("tcp", "burst"):
+            argv = netfs.tcp_argv(a.qemu_dir, s, vars_copy, esp, port, a.cpu, udp_port)
         else:
             argv = boot.qemu_argv(a.qemu_dir, s, vars_copy, esp, a.cpu)
         if arch == "x64":
@@ -194,6 +221,8 @@ def main() -> int:
                 rc = run_vfs(g, name)
             elif mode == "tcp":
                 rc = run_tcp(g, name, port, not a.no_server)
+            elif mode == "burst":
+                rc = run_burst(g, name, port, udp_port, a.rounds)
             else:
                 rc = run_idle(g, name, a.seconds)
         except boot.BootError as err:
