@@ -2186,6 +2186,14 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       published by CI from the tag. The ISA-in-the-manifest suggestion below
       is not in r5: it is a release-format change the consumers are asked
       about first, and moves to the next release's candidates.
+    - **Published 2026-11-30 by CI from the tag** (run 46429760570, on
+      `e13f3af`; the main push's run 46425243829 before it): the tarball's
+      sha256
+      `d09a4dad23e8772e810f79dfcb780665455476a2097687cb8487ca8324743fa4`;
+      `built_by.how` github-actions; `measured.warm_reset` true on every
+      machine of all six sets; installed from GitHub into a scratch prefix.
+      CI's build step with two sets at once took 1112 s against 1596 s
+      before (§5.17's check: faster, so CI keeps the default).
     - **The ISA check's result in the manifest** (suggested by a
       downstream consumer, 2026-11-29): `build.sh` prints the X64
       baseline counts per set but the manifest records none, so a
