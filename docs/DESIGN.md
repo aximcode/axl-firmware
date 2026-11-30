@@ -1666,10 +1666,28 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       axl-sdk's side blocks a pin; tagging and pinning are the owner's call.
     - *axlvmpool's builders* (a virtio-serial driver, memfd RAM, a TPM
       class, a second virtio-fs share) report no firmware change needed.
-      The release notes (CHANGELOG) are final. Tagged and published by
-      the owner's decision, 2026-11-29, from the build of `f090f09` (only
-      docs changed after it); the tarball's sha256 is
-      `ea3c446e1285547d52e6240daf7981526e300496b9cb07475d5af186a4e1a8c7`.
+      The release notes (CHANGELOG) are final. Tagged by the owner's
+      decision, 2026-11-29, on `54e1166`.
+    - *Published from the local build, by mistake.* The assets were the
+      local build of `f090f09` (only docs changed after it; AlmaLinux 10
+      x86_64, gcc 14.4.1 and aarch64-linux-gnu-gcc 14.1.1, `built_by.how`
+      `local`), uploaded by hand with `gh release create` while CI's
+      release job (`.github/workflows/ci.yml`, on the tag) was building.
+      CI's build passed every check (run 46342570065: X64 baseline in 150
+      modules on each X64 set); its publish step failed, `a release with
+      the same tag name already exists`. Found by a downstream consumer
+      the same day, from the manifest. *Decided by the owner, 2026-11-29:
+      keep the published tarball* (sha256
+      `ea3c446e1285547d52e6240daf7981526e300496b9cb07475d5af186a4e1a8c7`,
+      already pinned by axlvmpool, installed on its host and vendored
+      downstream), and say in the release notes that it is a local build.
+      Its checks were the same: the local `build.sh` ran the baseline
+      instruction check, which fails the build, and the consumer booted
+      its RELEASE X64 under TCG `-cpu qemu64` to the Shell (r1's faults
+      there, the control). Replacing the bytes of a published release
+      would break every pin of it; a new release for provenance alone
+      was not worth its re-pins. *The rule since:* a release is published
+      by CI only, by pushing its tag (CLAUDE.md, "Releases").
 
 ## 5. Open decisions (the owner's)
 
@@ -1849,6 +1867,19 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       and checked, verified by axl-sdk (§4.45: fit, not to be pinned
       until two of its tests no longer rely on the old drain pace), ready
       to tag; the tag is the owner's.
+
+16. **Candidates for the next release (r5)** (opened 2026-11-29).
+    - **The ISA check's result in the manifest** (suggested by a
+      downstream consumer, 2026-11-29): `build.sh` prints the X64
+      baseline counts per set but the manifest records none, so a
+      consumer can't tell from the release whether the check ran.
+      *Recommendation:* `images.<dir>.verified.isa` with the counts
+      (`modules`, `functions`, `instructions`, `libraries`,
+      `without_code`), X64 sets only. That's a release-format change,
+      so the consumers are asked first (CLAUDE.md).
+    - The consumer's other suggestion, the release body saying when a
+      release is a local build, is moot once CI alone publishes. r4's
+      notes say it.
 
 ## 6. Assumptions
 

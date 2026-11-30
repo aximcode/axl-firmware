@@ -41,6 +41,16 @@ axlvmpool (its commit `4ad98ed`, DESIGN §11 items 101 and 102).
   GitHub-hosted CI build.
 - QEMU boot checks never kill a QEMU they did not start.
 
+## Releases
+
+- **CI publishes, never a hand upload.** A release is cut by pushing its tag
+  `edk2-stable*-r*` on main; `.github/workflows/ci.yml` builds, checks and
+  publishes it from GitHub's runner. A local build is for testing only. Never
+  `gh release create` or upload assets by hand: r4 was published from a local
+  build that way (DESIGN §4.45).
+- After the tag, watch the run (`gh run watch`) to its publish step. A
+  published release's assets are never replaced: consumers pin their sha256.
+
 ## Commits and files
 
 No references to Claude and no Co-Authored-By trailers. No host names, LAN

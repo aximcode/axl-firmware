@@ -4,6 +4,15 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 
 ## edk2-stable202611-r4
 
+*A local build.* r4's assets were built on AlmaLinux 10 x86_64 (gcc 14.4.1,
+aarch64-linux-gnu-gcc 14.1.1; the manifest's `built_by.how` is `local`, from
+`f090f09`) and published by hand, not by CI as r1-r3 were (GitHub's
+runner, gcc 15.2.0). Every `build.sh` check passed on it, the X64 baseline
+instruction check among them, and a consumer booted its RELEASE X64 under
+TCG's `-cpu qemu64`. CI's own build of the tag (run 46342570065) passed
+every check too; only its publish step failed, the release already
+existing. The published tarball is kept so that pins of its sha256 hold.
+
 Three more patches (0017-0019), each with a check of its own; the
 images, the release format and the install are as in r3, with two more
 `measured` facts.
