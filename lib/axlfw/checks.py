@@ -337,6 +337,7 @@ REQUIRED_PATCHES = (
     "0017-terminal-pending-wrap.patch",
     "0018-mnp-rx-budget.patch",
     "0019-virtio-tablet-syn.patch",
+    "0020-warm-reset-cf9.patch",
 )
 # The files a compiler reads: these must be compiled from the patched copy.
 _COMPILED = (".c", ".h", ".S", ".nasm", ".asm")

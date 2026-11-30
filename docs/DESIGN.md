@@ -1689,6 +1689,73 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       was not worth its re-pins. *The rule since:* a release is published
       by CI only, by pushing its tag (CLAUDE.md, "Releases").
 
+46. **Patch 0020, OVMF's warm reset falls back to 0xCF9** (r5 candidate;
+    decided by the owner, 2026-11-30: patch it, the 0xCF9 fallback, held
+    for r5, §5 item 16; found by axlvmpool's R1 spike, its DESIGN §11
+    item 120, on AlmaLinux 10 x86_64, QEMU 10.0.0 with axl-sdk's patches
+    0001-0004, r4).
+    - *The cause, read at the tag.* OVMF X64 links
+      `OvmfPkg/Library/ResetSystemLib` (Base for SEC/PEI/DXE_CORE, Dxe for
+      the rest, ResetSystemRuntimeDxe among them: both build
+      `ResetSystemLib.c`). `ResetWarm()` writes 0xFE to port 0x64 and
+      calls `CpuDeadLoop()`; `ResetCold()` writes RCPU|SRST (0x06) to 0xCF9,
+      waits 50 us, then the keyboard controller (`cb7b12ee3`, 2013: the
+      keyboard pulse is a soft reset, so warm kept it, and cold took the
+      RCR first). QEMU 10.0.0: `i8042=off` (`pc_superio_init`, both
+      machines) creates no i8042, so the port-0x64 write goes nowhere and
+      the vCPU spins: no reset, no QMP event. 0xCF9 is decoded on both
+      machines whatever the i8042: PIIX3 and PIIX4 (`hw/isa/piix.c`,
+      `pci_piix_realize`, `rcr_write`) and ICH9 (`hw/isa/lpc_ich9.c`,
+      `ich9_rst_cnt_write`) reset on any write with RCPU (BIT2) set, with
+      the keyboard controller's own call,
+      `qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET)`, so the QMP
+      `RESET` event a consumer sees is the same. Upstream master
+      (`cd6f706710`, 2026-11-28) has the same file; no issue, pull request
+      or list thread on it was found.
+    - *Prior art.* PcAtChipsetPkg's ResetSystemLib writes one PCD'd
+      register (0x64 by default) for both. SeaBIOS's `tryReboot()`: QEMU's
+      own, the ACPI reset register, the i8042, then `pci_reboot()` (0xCF9:
+      SRST, 50 us, RCPU|SRST), then a triple fault. Linux's x86 reboot
+      cycles ACPI, the keyboard controller, EFI, BIOS, then 0xCF9 (warm
+      0x06, cold 0x0E). So the shape here, the keyboard controller then
+      0xCF9, is theirs.
+    - *The patch.* `ResetWarm()`: 0x64 first (nothing changes where the
+      i8042 exists), `MicroSecondDelay (50)` as `ResetCold()`, then RCPU
+      alone (0x04: SRST clear, the soft reset, as the keyboard pulse is)
+      to 0xCF9, then `CpuDeadLoop()`. Not RCPU|SRST, which would make warm
+      the same hard reset as cold on hardware that tells them apart; on
+      QEMU both reset the machine alike. A write to 0xCF9 after a 0x64 that
+      worked is harmless: QEMU's reset request stops the vCPU at the
+      first, and a second request before the reset is the same request.
+    - *Reproducer and check.* `boot.warm_reset`, a boot of its own per
+      machine in `boot.run`, on every image set, also in `build.sh check`:
+      X64 `q35,i8042=off`, `pc,i8042=off` (the defect) and `q35`, `pc`
+      (the controls, the i8042's path); AARCH64 `virt` (PSCI, already
+      right: a guard). `reset -w` at the prompt; the Shell's banner must
+      come before any prompt (a `reset -w` that returns is refused) within
+      the boot timeout, then a prompt. `measured.warm_reset` holds a bool
+      per machine. *RED* on the installed r4 (AlmaLinux 10 x86_64, QEMU
+      10.0.0, X64 under KVM, by hand with the check's own functions,
+      60 s): X64 DEBUG, RELEASE and GUARDED, both `i8042=off` machines `no
+      Shell banner after \`reset -w\` (a warm reset) within 60 s`, the
+      kept registers showing vCPU 0 at one RIP, not halted, in both
+      samples; `q35` and `pc` came back in 0.98-1.18 s (DEBUG, RELEASE) and
+      1.88-2.66 s (GUARDED); AARCH64 DEBUG `virt` in 0.72 s.
+    - *GREEN* on the candidate build (this branch: r4's tree plus 0020;
+      AlmaLinux 10 x86_64, gcc 14, QEMU 10.0.0 with axl-sdk's patches
+      0001-0004, swtpm, virtiofsd; `JOBS=4`, `AXLFW_BOOT_JOBS=2`,
+      `AXLFW_REQUIRE_VIRTIOFS=1`; X64 under KVM, AARCH64 under TCG): every
+      static and boot check passed on all six image sets, and
+      `measured.warm_reset` is true on every machine of every set (15
+      boots, each showing the Shell's banner twice); `build.sh check` on
+      the packed tarball, unpacked: every check passed, the 15 boots again.
+      The build is a test build, still named r4 (`revision` 4): the
+      release, and its number, are the owner's.
+    - *Control and sabotage.* r4's images are this tree less 0020, so the
+      RED run above is the build-without-the-patch control; the unit
+      `WarmResetTests` hold the check's refusals (a hang, a prompt with no
+      reset), each mutated away, RED.
+
 ## 5. Open decisions (the owner's)
 
 1. **Release signing.** A release is checked by sha256 only. GitHub's artifact
@@ -1880,6 +1947,16 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
     - The consumer's other suggestion, the release body saying when a
       release is a local build, is moot once CI alone publishes. r4's
       notes say it.
+    - **Patch 0020, OVMF's warm reset without the i8042** (found by
+      axlvmpool's R1 spike, its DESIGN §11 item 120, 2026-11-30; the
+      owner decided the same day to patch it, falling back to 0xCF9,
+      held for r5): X64 `reset -w` hung on `-machine ...,i8042=off`
+      (axl-sdk's `--no-ps2`, which CONSUMERS.md recommends). §4.46: the
+      patch, its boot check (`measured.warm_reset`, a field added to the
+      manifest's `measured`), RED on r4, GREEN on the candidate build;
+      the upstream report drafted, not sent. The new field is additive, as
+      RELEASE-FORMAT.md allows ("a field may be added"), as r4's
+      `serial_wrap` and `rx_burst` were; the consumers are told with r5's notes.
 
 ## 6. Assumptions
 

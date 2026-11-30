@@ -1,0 +1,46 @@
+Subject: [PATCH] OvmfPkg/ResetSystemLib: fall back to the RCR at 0xCF9 in ResetWarm
+
+ResetWarm() wrote only 0xFE to the keyboard controller's command port,
+0x64, then spun in CpuDeadLoop(). QEMU's "-machine q35,i8042=off" and
+"-machine pc,i8042=off" have no keyboard controller: the write goes
+nowhere, and EfiResetWarm (the Shell's "reset -w", an OS asking for a
+warm reset through runtime services) hangs with a vCPU at 100%, no reset
+and no QMP event. ResetCold() was not affected: it writes the reset
+control register at 0xCF9 first, and the keyboard controller second.
+
+ResetWarm() now keeps the keyboard controller as its first choice, so
+nothing changes where the controller exists, and after the same 50 us
+ResetCold() waits writes RCPU (BIT2) to 0xCF9 with SRST clear: the soft
+reset, as the keyboard controller's pulse is one. QEMU's PIIX3 and PIIX4
+(pc, hw/isa/piix.c) and its ICH9 LPC bridge (q35, hw/isa/lpc_ich9.c)
+decode 0xCF9 and reset the machine on any write with RCPU set, the same
+qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET) the keyboard
+controller's 0xFE makes. The order follows SeaBIOS's tryReboot()
+(keyboard controller, then 0xCF9) and Linux's reboot fallbacks.
+
+axl-firmware's patch against edk2-stable202611, applied after
+0019-virtio-tablet-syn.patch to a copy of the packages it touches.
+
+---
+diff --git a/OvmfPkg/Library/ResetSystemLib/ResetSystemLib.c b/OvmfPkg/Library/ResetSystemLib/ResetSystemLib.c
+index 9d1314d..7712247 100644
+--- a/OvmfPkg/Library/ResetSystemLib/ResetSystemLib.c
++++ b/OvmfPkg/Library/ResetSystemLib/ResetSystemLib.c
+@@ -48,7 +48,16 @@ ResetWarm (
+   VOID
+   )
+ {
+-  IoWrite8 (0x64, 0xfe);
++  IoWrite8 (0x64, 0xfe);         // 1st choice: keyboard controller
++  MicroSecondDelay (50);
++
++  //
++  // QEMU's "-machine ...,i8042=off" has no keyboard controller, and the write
++  // above goes nowhere. Fall back to the reset control register, which both
++  // the PIIX3 (pc) and the ICH9 LPC bridge (q35) decode: RCPU with SRST
++  // clear, a soft reset.
++  //
++  IoWrite8 (0xCF9, BIT2);        // 2nd choice: PIIX3 RCR, RCPU
+   CpuDeadLoop ();
+ }
+ 

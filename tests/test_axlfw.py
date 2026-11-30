@@ -268,6 +268,7 @@ class PatchCheckTests(unittest.TestCase):
                 "0017-terminal-pending-wrap.patch",
                 "0018-mnp-rx-budget.patch",
                 "0019-virtio-tablet-syn.patch",
+                "0020-warm-reset-cf9.patch",
             ),
         )
 
@@ -1624,6 +1625,93 @@ class ReconnectTests(unittest.TestCase):
                 "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0,romfile=", "-device", "virtio-rng-pci",
             ],
         )  # fmt: skip
+
+
+# --- r5: the warm reset check (patch 0020) ----------------------------------
+# A stand-in for QEMU and the Shell, for `reset -w`: a banner and a prompt;
+# `reset -w` restarts it ("resets": the banner, the startup countdown and a
+# prompt again), does nothing ("hangs", as OVMF's ResetWarm() spinning after
+# a write to a port 0x64 nobody decodes), or gives the prompt back with no
+# reset ("returns"). Typed keys are echoed, as the Shell echoes them; any
+# other line gives the prompt back.
+_FAKE_RESET_SHELL = r"""
+import os, sys, time
+mode = sys.argv[1]
+def out(s):
+    os.write(1, s.encode())
+banner = "UEFI Interactive Shell v2.2\r\nPress ESC in 5 seconds to skip startup.nsh\r\n"
+out(banner + "Shell> ")
+line = b""
+while (c := os.read(0, 1)):
+    if c == b"\r":
+        out("\r\n")
+        if line == b"reset -w" and mode == "resets":
+            time.sleep(0.05)
+            out(banner + "Shell> ")
+        elif line != b"reset -w" or mode == "returns":
+            out("Shell> ")
+        line = b""
+    elif c == b"\x1b":
+        pass
+    else:
+        out(c.decode())
+        line += c
+"""
+
+
+class WarmResetTests(unittest.TestCase):
+    """`reset -w` must restart the firmware into a new Shell (patch 0020)."""
+
+    def guest(self, t: str, mode: str) -> boot.Guest:
+        g = boot.Guest([sys.executable, "-c", _FAKE_RESET_SHELL, mode], Path(t), Path(t), "fake", 5)
+        self.addCleanup(g.close)
+        g.prompt()
+        return g
+
+    def test_resets(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            g = self.guest(t, "resets")
+            took = boot.warm_reset(g, 2)
+            self.assertLess(took, 2)
+            # The new Shell's prompt was taken: it runs commands.
+            self.assertEqual(g.command("echo"), "")
+
+    def test_hangs(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            g = self.guest(t, "hangs")
+            with self.assertRaises(boot.BootError) as err:
+                boot.warm_reset(g, 1)
+            self.assertEqual(
+                str(err.exception).split("\n")[0],
+                "fake: no Shell banner after `reset -w` (a warm reset) within 1 s; console ends:",
+            )
+
+    def test_returns(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            g = self.guest(t, "returns")
+            with self.assertRaises(boot.BootError) as err:
+                boot.warm_reset(g, 2)
+            self.assertEqual(str(err.exception), "fake: `reset -w` gave the prompt back: the firmware did not reset")
+
+    def test_machines(self) -> None:
+        self.assertEqual(
+            boot.WARM_RESET_MACHINES,
+            {"x64": ("q35,i8042=off", "pc,i8042=off", "q35", "pc"), "aarch64": ("virt",)},
+        )
+
+    def test_argv(self) -> None:
+        x64 = ["qemu", "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-m", "1024"]
+        self.assertEqual(
+            boot.machine_argv(x64, "pc,i8042=off"),
+            ["qemu", "-machine", "pc,i8042=off", "-accel", "kvm", "-cpu", "host", "-m", "1024"],
+        )
+        self.assertEqual(x64[2], "q35")
+        aa64 = ["qemu", "-machine", "virt", "-accel", "tcg", "-cpu", "cortex-a57"]
+        self.assertEqual(boot.machine_argv(aa64, "virt"), aa64)
+
+    def test_boot_name(self) -> None:
+        self.assertEqual(boot.warm_reset_name("q35,i8042=off"), "warm-reset-q35-i8042-off")
+        self.assertEqual(boot.warm_reset_name("pc"), "warm-reset-pc")
 
 
 class BootChecksTests(unittest.TestCase):

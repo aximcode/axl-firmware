@@ -175,6 +175,12 @@ copied by hand (`--from <path> --sha256 <hex>`) where there is no network.
   (no PS/2 keyboard or mouse; the serial console is unaffected) about 760.
   A pool of guests that never use a PS/2 mouse should pass it (DESIGN
   §4.40, the owner's decision).
+- **A warm reset with `-machine i8042=off` needs r5** (patch 0020, an r5
+  candidate). Up to r4, X64's EfiResetWarm (the Shell's `reset -w`, an OS's
+  warm reboot through runtime services) wrote only the i8042's port 0x64,
+  so without the i8042 it hangs: a vCPU at 100%, no reset, no QMP event.
+  Cold resets (`reset`) and the watchdog work. With r4 and `i8042=off`,
+  reset cold (found by axlvmpool's R1 spike, 2026-11-30).
 - **The serial console's terminal type, per arch.** Both arches' serial
   consoles are VT-UTF8 from r3 (AARCH64 was VT100): DEL (0x7f) is Backspace,
   and box drawing and characters beyond ASCII go out as UTF-8. A vars file

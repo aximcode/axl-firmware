@@ -1,11 +1,13 @@
 """The release's boot checks: one image set booted in QEMU, its Shell driven
 over the serial console.
 
-Per arch and flavour, seven boots (and on AARCH64 one per CPU model), each
-from a FAT disk whose removable path holds the release's own Shell:
+Per arch and flavour, seven boots, one more per machine of its arch's
+WARM_RESET_MACHINES, and on AARCH64 one per CPU model, each from a FAT
+disk whose removable path holds the release's own Shell:
 
 - serial only: the Shell's `mode` list; a variable written (`setvar -nv`),
-  a warm reset, the variable read back (`dmpstore`); SMBIOS type 0's BIOS
+  a reset (`reset`: a cold one, despite the fact's name
+  `nv_after_warm_reset`), the variable read back (`dmpstore`); SMBIOS type 0's BIOS
   version (`smbiosview -t 0`); X64's debugcon output; then `reset -s`;
 - std-VGA, a new QEMU on the same vars file: the variable read back after
   a cold start; the `mode` list; the GOP's resolution (a screendump); then
@@ -25,6 +27,9 @@ from a FAT disk whose removable path holds the release's own Shell:
 - a NIC and virtio-rng, on a CPU with no RNG instruction: `reconnect -r`,
   which must come back with no ASSERT and the network working (patch
   0015).
+- per machine (X64 q35 and pc, each with and without the i8042; AARCH64
+  virt): `reset -w`, which must restart the firmware into a new Shell
+  (patch 0020).
 
 X64 runs under KVM when /dev/kvm is usable, else TCG; AARCH64 under TCG.
 """
@@ -104,6 +109,16 @@ NO_RNG_ERROR = "Failed to locate EFI_RNG_PROTOCOL"
 RECONNECT_AARCH64_CPU = "cortex-a57"
 RECONNECT_X64_CPU_FLAGS = ",-rdrand,-rdseed"
 _NET = ["-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0,romfile=", "-device", "virtio-rng-pci"]
+# `reset -w` (EfiResetWarm) must restart the firmware into a new Shell on
+# each of these machines (patch 0020). OVMF's ResetWarm() wrote only the
+# keyboard controller's port 0x64, and `i8042=off` removes the controller: the
+# vCPU then spun in CpuDeadLoop(), with no reset and no QMP event. q35 and pc
+# with the i8042 are the controls (the first choice, as before); AARCH64's
+# PSCI reset is checked alike.
+WARM_RESET_MACHINES = {"x64": ("q35,i8042=off", "pc,i8042=off", "q35", "pc"), "aarch64": ("virt",)}
+# The Shell's banner: printed once per start of the Shell, so after
+# `reset -w` it shows the firmware started again.
+_SHELL_BANNER = re.compile(r"UEFI Interactive Shell v")
 # DebugLib's assertion line (DebugAssert): "ASSERT [Module] File(Line): Expr"
 # on AARCH64, "ASSERT File(Line): Expr" on X64.
 _ASSERT = re.compile(r"^ASSERT (?:\[[^\]\n]+\] )?\S+\(\d+\): .*$", re.MULTILINE)
@@ -717,6 +732,36 @@ def reconnect_network(
         time.sleep(0.5)
 
 
+def machine_argv(argv: list[str], machine: str) -> list[str]:
+    """argv (qemu_argv's) with machine as its -machine."""
+    out = list(argv)
+    out[out.index("-machine") + 1] = machine
+    return out
+
+
+def warm_reset_name(machine: str) -> str:
+    """The warm reset boot's name on machine, for its transcript's file."""
+    return "warm-reset-" + re.sub(r"[,=]", "-", machine)
+
+
+def warm_reset(g: Guest, bound: float | None = None) -> float:
+    """Run `reset -w` at the prompt; the seconds until the Shell's banner came
+    back. BootError if the prompt comes back first (no reset), or no banner
+    within bound (the guest's timeout by default), or no prompt after it.
+    """
+    g.send("reset -w\r")
+    sent = time.monotonic()
+    m = g.expect(
+        re.compile(f"{_SHELL_BANNER.pattern}|{_PROMPT.pattern}"), "Shell banner after `reset -w` (a warm reset)", bound
+    )
+    if not m.group(0).startswith("UEFI"):
+        msg = f"{g.name}: `reset -w` gave the prompt back: the firmware did not reset"
+        raise BootError(msg)
+    took = time.monotonic() - sent
+    g.prompt()
+    return took
+
+
 def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Result:
     """Every boot check of s; the transcripts are kept in workdir."""
     workdir.mkdir(parents=True, exist_ok=True)
@@ -889,6 +934,30 @@ def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Re
             result.facts["reconnect_network"] = True
 
         attempt("reconnect", [], reconnect, reconnect_argv(qemu_argv(qemu_dir, s, net_vars, esp), s.arch, net_debug))
+
+        # r5: `reset -w` on each machine (patch 0020), each boot on a vars copy of its own.
+        warm: dict[str, bool] = {}
+        result.facts["warm_reset"] = warm
+        for machine in WARM_RESET_MACHINES[s.arch]:
+            warm[machine] = False
+            reset_vars = t / f"{warm_reset_name(machine)}-vars.fd"
+            shutil.copyfile(s.vars, reset_vars)
+
+            def warm_reset_boot(g: Guest, machine: str = machine) -> None:
+                g.prompt()
+                try:
+                    warm_reset(g)
+                except BootError as err:
+                    msg = f"the warm reset check (patch 0020) on -machine {machine}: {err}"
+                    raise BootError(msg) from err
+                warm[machine] = True
+
+            attempt(
+                warm_reset_name(machine),
+                [],
+                warm_reset_boot,
+                machine_argv(qemu_argv(qemu_dir, s, reset_vars, esp), machine),
+            )
 
         if s.arch == "aarch64":
             cpus: dict[str, bool] = {}

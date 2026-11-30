@@ -7,7 +7,8 @@ master before sending, since master moves.
 
 Two kinds:
 
-- **Patches this repository carries** (0015-0019): the report and the patch
+- **Patches this repository carries** (0015-0019, and 0020, an r5
+  candidate): the report and the patch
   are ready; the patch is `patches/<name>` less its axl-firmware trailer.
 - **Defects left alone** (DESIGN §4.40: real firmware has them too, so
   consumers keep their workarounds): reports only. Their descriptions come
@@ -106,6 +107,35 @@ a point the pointer never was at.
 
 Proposed fix (patch 0019): gather a frame in a state of its own and
 publish it at its SYN_REPORT.
+
+### OvmfPkg/ResetSystemLib: ResetWarm() hangs on a machine without the i8042 (patch 0020)
+
+At edk2-stable202611 (ResetSystemLib.c unchanged on master as of
+2026-11-28, `cd6f706710`; searching tianocore/edk2's issues and pull
+requests, and the web, for it found no report). `ResetWarm()` writes
+0xFE to the keyboard controller's port 0x64 and calls `CpuDeadLoop()`.
+QEMU's `-machine q35,i8042=off` and `-machine pc,i8042=off` have no
+keyboard controller (QEMU 10.0.0, `hw/i386/pc.c`, `pc_superio_init`):
+the write goes nowhere and every EfiResetWarm hangs, one vCPU at 100%,
+no reset and no QMP event. `ResetCold()` is not affected: it writes
+0xCF9 first (`cb7b12ee3`, 2013), the keyboard controller second.
+Reproduced on QEMU 10.0.0 with OVMF X64 DEBUG and RELEASE: the Shell's
+`reset -w` hangs on both machines without the i8042 (the vCPU's RIP the
+same across samples, not halted), and returns to the Shell in about 1 s
+with it; `reset` (cold) works on all.
+
+Proposed fix (patch 0020): keep the keyboard controller first, so
+nothing changes where it exists; after the 50 us `ResetCold()` already
+waits, write RCPU (BIT2) to the reset control register at 0xCF9 with
+SRST clear, the soft reset, matching the keyboard controller's pulse.
+QEMU's PIIX3/PIIX4 (`hw/isa/piix.c`, `rcr_write`) and ICH9
+(`hw/isa/lpc_ich9.c`, `ich9_rst_cnt_write`) both reset on any write with
+RCPU set, the same `qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET)`
+as the keyboard controller. SeaBIOS's `tryReboot()` falls back the same
+way (the i8042, then `pci_reboot()` at 0xCF9). A reviewer may prefer
+0xCF9 alone (QEMU has decoded it since 2013, and ResetCold relies on it)
+or RCPU|SRST, as Linux's `reboot=p` writes for a warm reboot; on QEMU
+all three reset the same way.
 
 ## Defects left alone (reports only)
 
