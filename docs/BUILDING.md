@@ -81,7 +81,7 @@ Steps, in order:
    Each build's log is its own, `work/ws/build-<ARCH>-<FLAVOUR>.log`. The
    applications' logs are `build-<ARCH>-<name>.log`, with `build-apps.log`
    naming the one that failed. `--only <set>,...` builds only those sets
-   and never packs (README). It needs bash 5.1 or later.
+   and never packs (README). `build` needs bash 5.1 or later (`install`, `check` and `fetch` do not).
 4. **The source is unchanged**: `git status --porcelain --ignored` of the tree
    and its submodules must say the same before and after, or the build fails.
 5. **Assemble** (`lib/axlfw/release.py`): stage the images (AARCH64's padded to

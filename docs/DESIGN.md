@@ -1806,7 +1806,8 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       `test_arches_and_logs`; each goes RED with its guard mutated away
       (`test_set_builds`: no cap at the sets, no floor of one, JOBS/3, and
       back to 1).
-      It needs bash 5.1 (`wait -n -p`), checked at the start.
+      It needs bash 5.1 (`wait -n -p`), checked by `build` only, so
+      `install`, `check` and `fetch` keep r4's bash (r5's review).
     - *Prior art.* QEMU 10.0.0's `roms/edk2-build.py` builds its
       configuration's sections one at a time (`build_list`, `build_one`),
       each with `build -n <jobs>`. edk2's own `build` runs several `-a`/`-b`
@@ -2180,6 +2181,11 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       to tag; the tag is the owner's.
 
 16. **Candidates for the next release (r5)** (opened 2026-11-29).
+    - **Decided by the owner, 2026-11-30: r5 = patch 0020** plus the build
+      changes of §4.47 (no effect on what the images do); built and
+      published by CI from the tag. The ISA-in-the-manifest suggestion below
+      is not in r5: it is a release-format change the consumers are asked
+      about first, and moves to the next release's candidates.
     - **The ISA check's result in the manifest** (suggested by a
       downstream consumer, 2026-11-29): `build.sh` prints the X64
       baseline counts per set but the manifest records none, so a

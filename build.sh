@@ -51,11 +51,6 @@
 # time (default: set_builds below), JOBS shared among them; each set's
 # build log is its own, work/ws/build-<ARCH>-<FLAVOUR>.log (DESIGN §4.47).
 set -euo pipefail
-# run_sets waits with `wait -n -p` (bash 5.1).
-((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))) || {
-    echo "build.sh: bash $BASH_VERSION; 5.1 or later is needed" >&2
-    exit 1
-}
 
 tag="edk2-stable202611"
 commit=556dcfb466e9f05affeaff881d738807f8156d3c
@@ -68,7 +63,7 @@ url=https://github.com/tianocore/edk2.git
 #    CPU with FEAT_LPA2, such as QEMU's -cpu max, from 202511 to 202602).
 fixes=(8ba02634ecaa6ff5d0edcea266198f42eca90c53 b8df7d9c8e1e370b862890ebda677278c4c6155f)
 # This repository's release of that tag: the release tag is <tag>-r<N>.
-revision=4
+revision=5
 release="$tag-r$revision"
 repo=aximcode/axl-firmware
 
@@ -404,6 +399,13 @@ run_sets() {
 }
 
 # Sourced (by the tests): the functions above, and nothing run.
+# bash_for_sets <major> <minor>: whether that bash can build sets at once
+# (run_sets waits with `wait -n -p`, bash 5.1). Only `build` asks: install,
+# check and fetch run on older bash, as r4's did.
+bash_for_sets() {
+    (($1 > 5 || ($1 == 5 && $2 >= 1)))
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 case "${1:-}" in
@@ -437,7 +439,11 @@ case "${1:-}" in
         axlfw "$py" check --release-dir "$rd" ${QEMU_DIR:+--qemu-dir "$QEMU_DIR"}
         exit
         ;;
-    build) shift ;;
+    build)
+        bash_for_sets "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" ||
+            die "build: bash $BASH_VERSION; building sets at once needs bash 5.1 or later"
+        shift
+        ;;
     fetch)
         (($# == 1)) || usage
         fetch_only=1

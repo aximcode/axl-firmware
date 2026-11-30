@@ -2,6 +2,41 @@
 
 Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 
+## edk2-stable202611-r5
+
+One more patch (0020) with a check of its own, and a faster build. The
+images, the release format and the install are as in r4, with one more
+`measured` fact. Built and published by CI from the tag (r4 was a local
+build).
+
+- **`0020-warm-reset-cf9.patch`**: on X64 with no i8042 (`-machine
+  ...,i8042=off`, axl-sdk's `--no-ps2`, which CONSUMERS.md recommends) a
+  warm reset (`EfiResetWarm`: the Shell's `reset -w`, or an OS's warm
+  reboot through the runtime services) hung: OVMF's `ResetWarm` wrote only the keyboard
+  controller's port 0x64, which that machine lacks, and the vCPU spun.
+  It now writes 0x64 first as before (nothing changes where an i8042 is),
+  waits 50 us, then writes the reset control register 0xCF9 with RCPU: the
+  register `ResetCold` already writes first, and the one SeaBIOS and Linux
+  fall back to after the keyboard controller. A new boot check
+  on every image set (`measured.warm_reset`, one bool per `-machine`: X64
+  `q35,i8042=off`, `pc,i8042=off`, `q35`, `pc`; AARCH64 `virt`): on r4 both
+  `i8042=off` machines hung on DEBUG, RELEASE and GUARDED; on r5 all 15
+  boots come back. Cold `reset` and the UEFI watchdog were never affected.
+  A consumer that reset cold to avoid this on r4 (CONSUMERS.md, "A warm
+  reset with `-machine i8042=off` needs r5") can drop that workaround.
+  Upstream has no fix or report; a draft is in `docs/UPSTREAM-REPORTS.md`.
+- **The manifest** gains `measured.warm_reset`, an added field, as
+  `docs/RELEASE-FORMAT.md` allows; nothing else in the format changes.
+- **Build (no effect on what the images do):** `build.sh build --only
+  <set>[,<set>]` builds and checks the named image sets for development
+  and never packs a release; each set builds in an edk2 workspace of its
+  own, `min(JOBS/2, sets)` of them at once, two jobs each in a full build.
+  A full build on a 12-CPU host took 892 s at `JOBS=4` (1056 s one set at a
+  time) and 715 s with every CPU (953 s one set at a time); X64 outputs are byte-identical to a
+  one-at-a-time build (DESIGN §4.47). The build paths inside DEBUG
+  images' debug strings now name the per-set workspace. `build.sh build`
+  needs bash 5.1 or later; `install`, `check` and `fetch` do not.
+
 ## edk2-stable202611-r4
 
 *A local build.* r4's assets were built on AlmaLinux 10 x86_64 (gcc 14.4.1,

@@ -7,8 +7,8 @@ master before sending, since master moves.
 
 Two kinds:
 
-- **Patches this repository carries** (0015-0019, and 0020, an r5
-  candidate): the report and the patch
+- **Patches this repository carries** (0015-0019, and 0020, in
+  r5): the report and the patch
   are ready; the patch is `patches/<name>` less its axl-firmware trailer.
 - **Defects left alone** (DESIGN §4.40: real firmware has them too, so
   consumers keep their workarounds): reports only. Their descriptions come

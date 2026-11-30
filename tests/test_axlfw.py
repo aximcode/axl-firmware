@@ -3796,6 +3796,22 @@ class BuildShTests(unittest.TestCase):
         )
         return r.returncode, r.stdout, r.stderr
 
+    def test_bash_for_sets(self) -> None:
+        # Building sets at once needs `wait -n -p` (bash 5.1); nothing else does.
+        cases = {(4, 4): 1, (5, 0): 1, (5, 1): 0, (5, 2): 0, (6, 0): 0}
+        got = {v: self.sourced(f"bash_for_sets {v[0]} {v[1]}")[0] for v in cases}
+        self.assertEqual(got, cases)
+
+    def test_bash_gate_is_the_build_s_only(self) -> None:
+        # install, check and fetch keep r4's bash; only build asks for 5.1.
+        here = Path(__file__).resolve().parent.parent
+        text = (here / "build.sh").read_text()
+        top, rest = text.split("\ncase ", 1)
+        self.assertNotIn("bash_for_sets \"${BASH_VERSINFO", top)
+        build = rest.split("\n    build)", 1)[1].split("\n    fetch)", 1)[0]
+        self.assertIn('bash_for_sets "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"', build)
+        self.assertNotIn("BASH_VERSINFO", rest.split("\n    build)", 1)[0])
+
     def test_only_sets(self) -> None:
         # build.sh's names are release.py's.
         self.assertEqual(

@@ -79,7 +79,7 @@ axlvmpool's or axl-sdk's descriptor search; select it explicitly, one of:
   [firmware]
   # <data> is $XDG_DATA_HOME (by default $HOME/.local/share), written out:
   # the file takes absolute paths and expands no variable.
-  X64 = { code = "<data>/axl-firmware/edk2-stable202611-r4/guarded/x64/code.fd", vars = "<data>/axl-firmware/edk2-stable202611-r4/guarded/x64/vars.fd" }
+  X64 = { code = "<data>/axl-firmware/edk2-stable202611-r5/guarded/x64/code.fd", vars = "<data>/axl-firmware/edk2-stable202611-r5/guarded/x64/vars.fd" }
   AARCH64 = "auto"
   ```
 
@@ -118,7 +118,7 @@ Pin both the release tag and its tarball's sha256 in the consumer, as
 rust-osdev's ovmf-prebuilt does:
 
 ```sh
-./build.sh install --from edk2-stable202611-r4 --sha256 <the tarball's sha256>
+./build.sh install --from edk2-stable202611-r5 --sha256 <the tarball's sha256>
 ```
 
 Without `--sha256`, the install trusts the release's own `SHA256SUMS`. With a
@@ -175,8 +175,8 @@ copied by hand (`--from <path> --sha256 <hex>`) where there is no network.
   (no PS/2 keyboard or mouse; the serial console is unaffected) about 760.
   A pool of guests that never use a PS/2 mouse should pass it (DESIGN
   §4.40, the owner's decision).
-- **A warm reset with `-machine i8042=off` needs r5** (patch 0020, an r5
-  candidate). Up to r4, X64's EfiResetWarm (the Shell's `reset -w`, an OS's
+- **A warm reset with `-machine i8042=off` needs r5** (patch 0020, in
+  r5). Up to r4, X64's EfiResetWarm (the Shell's `reset -w`, an OS's
   warm reboot through runtime services) wrote only the i8042's port 0x64,
   so without the i8042 it hangs: a vCPU at 100%, no reset, no QMP event.
   Cold resets (`reset`) and the watchdog work. With r4 and `i8042=off`,
