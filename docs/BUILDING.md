@@ -62,14 +62,25 @@ Steps, in order:
      `Conf/tools_def.txt`, so the X64 code is for baseline x86-64 whatever
      the host gcc's default (Ubuntu's `amd64v3` gcc and AlmaLinux 10's
      both default to x86-64-v3; [DESIGN.md](DESIGN.md) §4.24). No edk2 file changes.
-   - The environment: `WORKSPACE=work/ws`, `PACKAGES_PATH=work/ws/overlay:<source>`,
-     `EDK_TOOLS_PATH=work/ws/BaseTools`, `CONF_PATH=work/ws/Conf`. edk2 resolves
+   - The environment: `PACKAGES_PATH=work/ws/overlay:<source>`,
+     `EDK_TOOLS_PATH=work/ws/BaseTools`. edk2 resolves
      each package path in `PACKAGES_PATH` order, so the patched copies shadow
      the source's, and every other package comes from the source unchanged.
-3. **Four builds**: `OvmfPkg/OvmfPkgX64.dsc` (`-a X64`) and
-   `ArmVirtPkg/ArmVirtQemu.dsc` (`-a AARCH64`), each DEBUG and RELEASE, with
-   QEMU v10.0.0's flags, the front-page PCDs, and the version string and date
-   ([DESIGN.md](DESIGN.md) §4). Each build's log is `work/ws/build-<ARCH>-<TARGET>.log`.
+   - `sets/<arch>-<flavour>/`: one edk2 workspace per image set
+     (`WORKSPACE` and `CONF_PATH=…/Conf`, a copy of the pinned `Conf/`), and
+     `apps/` for the boot checks' guest applications ([DESIGN.md](DESIGN.md)
+     §4.47).
+3. **Six builds and the applications**: `OvmfPkg/OvmfPkgX64.dsc` (`-a X64`) and
+   `ArmVirtPkg/ArmVirtQemu.dsc` (`-a AARCH64`), each DEBUG, RELEASE and
+   GUARDED, with QEMU v10.0.0's flags, the front-page PCDs, and the version
+   string and date ([DESIGN.md](DESIGN.md) §4). They run `AXLFW_SET_BUILDS`
+   at a time (1 by default, so one after another), sharing `JOBS` between
+   them; the console says when each starts and how long it took. After a
+   failure no more builds start. Each build's log is its own,
+   `work/ws/build-<ARCH>-<FLAVOUR>.log`. The applications' logs are
+   `build-<ARCH>-<name>.log`, with `build-apps.log` naming the one that
+   failed. `--only <set>,...` builds only those sets and never packs (README).
+   It needs bash 5.1 or later.
 4. **The source is unchanged**: `git status --porcelain --ignored` of the tree
    and its submodules must say the same before and after, or the build fails.
 5. **Assemble** (`lib/axlfw/release.py`): stage the images (AARCH64's padded to

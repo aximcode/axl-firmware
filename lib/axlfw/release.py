@@ -86,13 +86,22 @@ class Image:
         """The DSC it is built from."""
         return "OvmfPkg/OvmfPkgX64.dsc" if self.arch == "x64" else "ArmVirtPkg/ArmVirtQemu.dsc"
 
+    @property
+    def name(self) -> str:
+        """Its name on build.sh's command line (`--only`): arch:FLAVOUR."""
+        return f"{self.arch}:{self.flavour}"
+
+    def workspace(self, ws: Path) -> Path:
+        """Its edk2 workspace, one per set (build.sh): ws/sets/<arch>-<flavour>,
+        with a Conf and a Build of its own, so that sets build at once, and
+        GUARDED's DEBUG build apart from DEBUG's (a DSC's OUTPUT_DIRECTORY
+        cannot be set from the command line). DESIGN §4.47."""
+        return ws / "sets" / f"{self.arch}-{self.flavour.lower()}"
+
     def build(self, ws: Path, toolchain: str) -> Path:
-        """Its edk2 build directory: GUARDED's in a workspace of its own,
-        ws/guarded, since a DSC's OUTPUT_DIRECTORY cannot be set from the
-        command line (build.sh)."""
+        """Its edk2 build directory."""
         out = "OvmfX64" if self.arch == "x64" else "ArmVirtQemu-AArch64"
-        root = ws / "guarded" if self.flavour == "GUARDED" else ws
-        return root / "Build" / out / f"{self.target}_{toolchain}"
+        return self.workspace(ws) / "Build" / out / f"{self.target}_{toolchain}"
 
     def descriptor(self, release: str) -> str:
         """Its QEMU firmware descriptor's file name: DEBUG first by name.
@@ -116,6 +125,24 @@ DESCRIBED = tuple(img for img in IMAGES if img.described)
 # halt the box. Each must be its arch's RELEASE image (check_hardware_images;
 # DESIGN §4.27). default_flavour, what QEMU guests boot, stays DEBUG.
 HARDWARE_IMAGES = {"x64": "release/x64", "aarch64": "release/aarch64"}
+
+
+def apps_workspace(ws: Path) -> Path:
+    """The boot checks' guest applications' edk2 workspace (build.sh)."""
+    return ws / "apps"
+
+
+def select(names: list[str]) -> tuple[Image, ...]:
+    """The image sets named (`--only`'s arch:FLAVOUR), in IMAGES' order.
+
+    ValueError for a name that is no set, or none named.
+    """
+    by_name = {img.name: img for img in IMAGES}
+    unknown = [n for n in names if n not in by_name]
+    if unknown or not names:
+        msg = f"--only: {', '.join(repr(n) for n in unknown) or 'no set'}: the sets are {', '.join(by_name)}"
+        raise ValueError(msg)
+    return tuple(img for img in IMAGES if img.name in names)
 
 
 def check_hardware_images(value: object, images: dict[str, object]) -> list[str]:
@@ -179,10 +206,10 @@ def package_roots(ws: Path, src: Path) -> list[Path]:
     return [ws / "overlay", src]
 
 
-def stage_images(ws: Path, toolchain: str, stage: Path) -> list[str]:
+def stage_images(ws: Path, toolchain: str, stage: Path, images: tuple[Image, ...] = IMAGES) -> list[str]:
     """Copy each image set into stage; pad AARCH64's to its 64 MiB banks."""
     problems: list[str] = []
-    for img in IMAGES:
+    for img in images:
         b = img.build(ws, toolchain)
         d = stage / img.dir
         d.mkdir(parents=True)
@@ -222,9 +249,11 @@ def licenses(src: Path, ws: Path, stage: Path) -> tuple[list[str], list[str]]:
     shutil.copyfile(src / "License.txt", out / "edk2-License.txt")
     copied = ["LICENSES/edk2-License.txt"]
     problems: list[str] = []
-    makefiles = [p.read_text(errors="replace") for p in (ws / "Build").rglob("GNUmakefile")]
+    # Every build's makefiles: the sets' and the guest applications'.
+    builds = [img.workspace(ws) / "Build" for img in IMAGES] + [apps_workspace(ws) / "Build"]
+    makefiles = [p.read_text(errors="replace") for b in builds for p in b.rglob("GNUmakefile")]
     if not makefiles:
-        return copied, [f"{ws / 'Build'}: no module GNUmakefile, so the parts built in are unknown"]
+        return copied, [f"{ws}: no module GNUmakefile in any build, so the parts built in are unknown"]
     for sub in submodule_paths(src):
         if not any(f"{sub}/" in m for m in makefiles):
             continue
@@ -309,11 +338,11 @@ def check_symbols(dest: Path) -> list[str]:
     return problems
 
 
-def static_checks(stage: Path) -> tuple[dict[str, dict[str, object]], list[str]]:
+def static_checks(stage: Path, images: tuple[Image, ...] = IMAGES) -> tuple[dict[str, dict[str, object]], list[str]]:
     """The image and Shell checks of every image set in stage."""
     verified: dict[str, dict[str, object]] = {}
     problems: list[str] = []
-    for img in IMAGES:
+    for img in images:
         d = stage / img.dir
         problems += checks.check_image(img.arch, d / "code.fd")
         problems += checks.check_shell(img.arch, d / img.shell)
@@ -325,7 +354,7 @@ def static_checks(stage: Path) -> tuple[dict[str, dict[str, object]], list[str]]
     return verified, problems
 
 
-def volinfo_checks(ws: Path, toolchain: str, stage: Path) -> list[str]:
+def volinfo_checks(ws: Path, toolchain: str, stage: Path, images: tuple[Image, ...] = IMAGES) -> list[str]:
     """Each code image read a second way, by the build's VolInfo: the same files.
 
     VolInfo is the workspace's own (BaseTools/BinWrappers/PosixLike, never
@@ -334,7 +363,7 @@ def volinfo_checks(ws: Path, toolchain: str, stage: Path) -> list[str]:
     """
     bin_dir = ws / "BaseTools" / "BinWrappers" / "PosixLike"
     problems: list[str] = []
-    for img in IMAGES:
+    for img in images:
         code = stage / img.dir / "code.fd"
         tools = img.build(ws, toolchain) / "FV" / "GuidedSectionTools.txt"
         try:
@@ -347,7 +376,9 @@ def volinfo_checks(ws: Path, toolchain: str, stage: Path) -> list[str]:
     return problems
 
 
-def isa_checks(ws: Path, src: Path, toolchain: str) -> tuple[dict[str, dict[str, int]], list[str]]:
+def isa_checks(
+    ws: Path, src: Path, toolchain: str, images: tuple[Image, ...] = IMAGES
+) -> tuple[dict[str, dict[str, int]], list[str]]:
     """Every X64 module in each X64 code FD built for baseline x86-64 (isa.py).
 
     The modules are those of the FD's volumes in the build's report; each
@@ -358,7 +389,7 @@ def isa_checks(ws: Path, src: Path, toolchain: str) -> tuple[dict[str, dict[str,
     roots = package_roots(ws, src)
     counts: dict[str, dict[str, int]] = {}
     problems: list[str] = []
-    for img in IMAGES:
+    for img in images:
         if img.arch != "x64":
             continue
         path = img.report(ws)
@@ -394,13 +425,24 @@ APPS: dict[str, tuple[str, Callable[[Path, str, str], Path]]] = {
 }
 
 
-def guest_apps(ws: Path, toolchain: str) -> dict[str, dict[str, Path]]:
-    """Where the build put each of APPS, per arch."""
-    return {name: {arch: locate(ws, toolchain, arch) for arch in checks.ARCHES} for name, (_, locate) in APPS.items()}
+def guest_apps(ws: Path, toolchain: str, arches: tuple[str, ...] = checks.ARCHES) -> dict[str, dict[str, Path]]:
+    """Where the build put each of APPS, per arch (those of arches)."""
+    apps = apps_workspace(ws)
+    return {name: {arch: locate(apps, toolchain, arch) for arch in arches} for name, (_, locate) in APPS.items()}
+
+
+def arches_of(images: tuple[Image, ...]) -> tuple[str, ...]:
+    """The arches of images, in checks.ARCHES' order."""
+    return tuple(a for a in checks.ARCHES if any(img.arch == a for img in images))
 
 
 def boot_checks(
-    root: Path, tag: str, qemu_dir: Path | None, logs: Path, apps: dict[str, dict[str, Path]] | None = None
+    root: Path,
+    tag: str,
+    qemu_dir: Path | None,
+    logs: Path,
+    apps: dict[str, dict[str, Path]] | None = None,
+    images: tuple[Image, ...] = IMAGES,
 ) -> tuple[dict[str, dict[str, object]], list[str]]:
     """Every image set's boot checks, AXLFW_BOOT_JOBS (default 2) at a time.
 
@@ -413,16 +455,19 @@ def boot_checks(
     (netfs.virtiofsd), netfs.check_vfs: without one, the virtio-fs
     check is skipped, said on stderr, unless AXLFW_REQUIRE_VIRTIOFS=1 makes
     that a problem. A bad setting, a QEMU or swtpm not found, or an
-    application missing is a problem before any boot.
+    application missing is a problem before any boot. images, the sets to
+    boot (all, but for `build.sh build --only`), and their arches' QEMU and
+    applications.
     """
     jobs = _setting("AXLFW_BOOT_JOBS", "2", int, "whole number")
     timeout = _setting("AXLFW_BOOT_TIMEOUT", "180", float, "number of seconds")
     problems = [x for x in (jobs, timeout) if isinstance(x, str)]
-    problems += boot.missing_qemu(qemu_dir, checks.ARCHES)
+    arches = arches_of(images)
+    problems += boot.missing_qemu(qemu_dir, arches)
     problems += tpm.missing_swtpm()
     given = apps or {}
     for name, per in given.items():
-        problems += [f"no {name} for {arch}, for {APPS[name][0]}" for arch in checks.ARCHES if arch not in per]
+        problems += [f"no {name} for {arch}, for {APPS[name][0]}" for arch in arches if arch not in per]
         problems += [f"{p}: no {name} for {APPS[name][0]}" for p in per.values() if not p.is_file()]
     problems += netfs.required_problems(netfs.VFS_APP in given)
     fsd = netfs.virtiofsd() if netfs.VFS_APP in given else None
@@ -465,8 +510,8 @@ def boot_checks(
         return r
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=int(jobs)) as pool:
-        results = list(pool.map(one, IMAGES))
-    for img, r in zip(IMAGES, results):
+        results = list(pool.map(one, images))
+    for img, r in zip(images, results):
         facts[img.dir] = r.facts
         problems += r.problems
     return facts, problems
@@ -490,24 +535,37 @@ def _tar(out: Path, root: Path, prefix: str, epoch: int) -> None:
                 tar.addfile(info)
 
 
-def assemble(a: AssembleArgs) -> int:
-    """Stage, check, measure, describe and pack a finished build."""
-    rel = a.release
+@dataclass
+class Checked:
+    """What the checks of a finished build found: its stage and facts."""
+
+    stage: Path
+    verified: dict[str, dict[str, object]]
+    debug: dict[str, dict[str, object]]
+    measured: dict[str, dict[str, object]]
+
+
+def stage_and_check(a: AssembleArgs, images: tuple[Image, ...], every: bool) -> Checked | None:
+    """Stage images and run every check on them, static then booted; None,
+    the problems said, if any failed. every, a release's build (all of
+    IMAGES): every patched file must also be compiled by some build; else
+    (`--only`, some sets) that check cannot run. hardware_images reads no
+    build, so it runs either way."""
     if a.stage.exists():
         shutil.rmtree(a.stage)
-    stage = a.stage / f"axl-firmware-{rel}"
+    stage = a.stage / (f"axl-firmware-{a.release}" if every else DEV_STAGE)
     stage.mkdir(parents=True)
-    problems = stage_images(a.ws, a.toolchain, stage)
-    verified, more = static_checks(stage)
+    problems = stage_images(a.ws, a.toolchain, stage, images)
+    verified, more = static_checks(stage, images)
     problems += more
-    problems += volinfo_checks(a.ws, a.toolchain, stage)
-    scanned, more = isa_checks(a.ws, a.src, a.toolchain)
+    problems += volinfo_checks(a.ws, a.toolchain, stage, images)
+    scanned, more = isa_checks(a.ws, a.src, a.toolchain, images)
     problems += more
     problems += check_hardware_images(
         HARDWARE_IMAGES, {img.dir: {"arch": img.arch, "flavour": img.flavour} for img in IMAGES}
     )
     debug: dict[str, dict[str, object]] = {}
-    for img in IMAGES:
+    for img in images:
         facts, more = checks.build_facts(img.build(a.ws, a.toolchain), img.arch, img.flavour)
         debug[img.dir] = facts
         problems += more
@@ -517,12 +575,13 @@ def assemble(a: AssembleArgs) -> int:
         checks.REQUIRED_PATCHES,
         a.ws,
         a.src,
-        [img.build(a.ws, a.toolchain) / lic_mod.EDK2_ARCH[img.arch] for img in IMAGES],
+        [img.build(a.ws, a.toolchain) / lic_mod.EDK2_ARCH[img.arch] for img in images],
+        every,
     )
     # --- end of r3 console ---
     if problems:
         print("\n".join(f"FAIL: {p}" for p in problems), file=sys.stderr)
-        return 1
+        return None
     print(
         "+ static checks passed: drivers, absent files, VolInfo agrees with the FV walker, Shells, AutoGen,"
         " X64 baseline instructions",
@@ -535,13 +594,48 @@ def assemble(a: AssembleArgs) -> int:
             f" {c['without_code']} without compiled code)",
             flush=True,
         )
-    measured, problems = boot_checks(stage, a.tag, a.qemu_dir, a.stage / "boot-logs", guest_apps(a.ws, a.toolchain))
+    apps = guest_apps(a.ws, a.toolchain, arches_of(images))
+    measured, problems = boot_checks(stage, a.tag, a.qemu_dir, a.stage / "boot-logs", apps, images)
     if problems:
         print("\n".join(f"FAIL: {p}" for p in problems), file=sys.stderr)
         if measured:
             print(f"(console transcripts in {a.stage / 'boot-logs'})", file=sys.stderr)
-        return 1
+        return None
     print("+ boot checks passed", flush=True)
+    return Checked(stage, verified, debug, measured)
+
+
+# `build.sh build --only`'s stage directory: no release's name.
+DEV_STAGE = "DEVELOPMENT-BUILD-NOT-A-RELEASE"
+
+
+def dev_banner(images: tuple[Image, ...], passed: bool) -> str:
+    """What `build.sh build --only` says at its end: loudly, not a release."""
+    rule = "=" * 72
+    verdict = "its checks passed" if passed else "its checks FAILED"
+    return (
+        f"{rule}\n"
+        f"DEVELOPMENT BUILD (--only {','.join(img.name for img in images)}): NOT A RELEASE.\n"
+        f"Only these sets were built and checked, and {verdict}; the check across sets\n"
+        "(every patched file compiled by some build) did not run. Nothing was packed:\n"
+        "dist/ holds no release, and none may be made from this build.\n"
+        f"{rule}"
+    )
+
+
+def assemble(a: AssembleArgs) -> int:
+    """Stage, check, measure, describe and pack a finished build; with
+    a.only (`build.sh build --only`), stage and check those sets, and never
+    pack."""
+    if a.only:
+        done = stage_and_check(a, a.only, every=False)
+        print(dev_banner(a.only, done is not None), file=sys.stderr, flush=True)
+        return 0 if done else 1
+    done = stage_and_check(a, IMAGES, every=True)
+    if done is None:
+        return 1
+    rel = a.release
+    stage, verified, debug, measured = done.stage, done.verified, done.debug, done.measured
 
     (stage / "patches").mkdir()
     for p in a.patches:
@@ -666,6 +760,8 @@ class AssembleArgs:
     repo_dirty: int
     built_by: str
     qemu_dir: Path | None
+    # `build.sh build --only`: these sets only, checked, never packed.
+    only: tuple[Image, ...] = ()
 
 
 class ManifestError(Exception):

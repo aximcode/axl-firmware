@@ -938,8 +938,9 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       (UefiMemoryAllocationLib's EfiBootServicesData) and what the Shell
       loads images as.
     - *All FixedAtBuild* (MdeModulePkg.dec:1143, 1179, 1207), so it is a
-      build of its own: `build.sh` builds it in a workspace of its own,
-      `work/ws/guarded`, with a copy of the pinned Conf, since a DSC's
+      build of its own: `build.sh` builds it in a workspace of its own
+      (`work/ws/guarded` until §4.47, now `work/ws/sets/<arch>-guarded`),
+      with a copy of the pinned Conf, since a DSC's
       `OUTPUT_DIRECTORY` cannot be set from the command line and DEBUG's
       `Build/` must stay DEBUG's. The PCDs change three modules (DxeCore,
       DxeIpl, and on X64 CpuDxe); every other module is DEBUG's.
@@ -1755,6 +1756,77 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       RED run above is the build-without-the-patch control; the unit
       `WarmResetTests` hold the check's refusals (a hang, a prompt with no
       reset), each mutated away, RED.
+
+47. **A faster build: `--only`, and a workspace per set** (asked by the
+    owner, 2026-11-30; the builder's branch `faster-build`). Concurrency is
+    built but off; whether to turn it on waits for measurement.
+    - *`build.sh build --only <set>[,<set>...]`*, a development build. It
+      builds the named sets (`x64:DEBUG` ... `aarch64:GUARDED`, as
+      `release.Image.name` spells them) and the guest applications for
+      their arches. Each set gets a release build's checks: static
+      (drivers, VolInfo, Shell, AutoGen, X64 ISA, `hardware_images`,
+      patches applied, nothing compiled from the source's copy) and booted.
+      The one check that needs every set is skipped: every patched file
+      compiled by some build (`checks.check_patches`, `every_build`).
+      *Never a release.* `release.assemble` returns before any packing.
+      The stage is `work/stage-dev/DEVELOPMENT-BUILD-NOT-A-RELEASE`, so
+      `work/stage` stays untouched. `dist/` is emptied at the start, as
+      every build empties it, and nothing is written there. `--install`
+      and `--prefix` are refused. A ruled `DEVELOPMENT BUILD (--only ...):
+      NOT A RELEASE` banner opens the run and ends it, saying whether its
+      checks passed. Unit `OnlyTests`, `BuildShTests.test_only_sets` and
+      four `tests/firmware-tests.sh` cases test it. They go RED with the
+      early return removed, with dev mode run as a release, and with the
+      unknown-set refusal removed.
+    - *One edk2 workspace per set.* Each set builds in
+      `work/ws/sets/<arch>-<flavour>`, with a copy of the pinned Conf and a
+      Build of its own (`release.Image.workspace`). The applications build
+      in `work/ws/apps`. BaseTools, the overlay and the reports stay
+      shared at `work/ws`: they are built once or only read, and the
+      reports are named per set. This replaces `work/ws/guarded`
+      (§4.34). Since nothing is shared that a build writes, apart from
+      BaseTools' `__pycache__` (CPython replaces a .pyc atomically), sets
+      can build at once. The `-D` defines, PCDs, targets and logs are
+      those of the sequential loop before it. DEBUG strings now name the
+      new build paths, so bytes match only builds at the same path, as
+      §4.22 already says.
+    - *The pool.* `run_sets` runs `AXLFW_SET_BUILDS` tasks at a time: the
+      six sets, then the applications as one task. JOBS is shared out by
+      `set_jobs`, at least one job each, and `at_once_for` caps the number
+      at once at JOBS and at the number of tasks, so JOBS stays the
+      build's whole share of the host. Each task's log is its own. The
+      console says when each started and how long it took. After a
+      failure nothing more starts; the running tasks are waited for, and
+      each failure's log end is printed after all have stopped.
+      `set_builds`, the default, returns 1: sequential. Unit tests:
+      `test_run_sets`, `test_run_sets_failure`, `test_at_once_for`,
+      `test_arches_and_logs`; each goes RED with its guard mutated away.
+      It needs bash 5.1 (`wait -n -p`), checked at the start.
+    - *Prior art.* QEMU 10.0.0's `roms/edk2-build.py` builds its
+      configuration's sections one at a time (`build_list`, `build_one`),
+      each with `build -n <jobs>`. edk2's own `build` runs several `-a`/`-b`
+      one after another, and its parallelism is `-n`: AutoGen workers and
+      make's jobs. GenFds and parts of AutoGen stay serial. edk2's CI
+      parallelizes across jobs on separate agents, not inside one host
+      (from memory, as is edk2-pytool's `stuart_build`, one platform per
+      run; neither was re-read for this). So building sets at once on one
+      host has no upstream model; a CI matrix, one job per set, is the
+      upstream shape for CI.
+    - *To measure, before concurrency is turned on* (owner: only in quiet
+      windows; each run names the platform and the load average). These
+      are full builds, each with `QEMU_DIR` set, `AXLFW_BOOT_JOBS=2`,
+      `AXLFW_REQUIRE_VIRTIOFS=1`, `nice -n 19 ionice -c3`:
+      (1) the baseline, main before this change, `JOBS=4`;
+      (2) the sequential reference, this branch, `JOBS=4
+      AXLFW_SET_BUILDS=1`;
+      (3) concurrent, `JOBS=4 AXLFW_SET_BUILDS=4`, then 2 if time allows;
+      (4) an idle host with JOBS unset (all CPUs), sequential and
+      concurrent.
+      Turn concurrency on (`set_builds`) only if it is faster and every
+      X64 output of (3) matches (2) byte for byte, as §4.22 compares them:
+      each module's `.efi`, `Shell.efi`, `OVMF_VARS.fd`, with IScsiDxe's
+      known wobble and the `OVMF_CODE.fd` that holds it set apart.
+      *CI* (4 vCPUs, `JOBS=4`) gains only as much as (3) beats (2).
 
 ## 5. Open decisions (the owner's)
 

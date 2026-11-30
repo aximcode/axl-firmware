@@ -104,6 +104,7 @@ else
 fi
 
 usage="usage: build.sh build [--edk2 DIR] [--install] [--prefix DIR]
+       build.sh build --only <set>[,<set>...] [--edk2 DIR]
        build.sh install --from <tarball|release-tag> [--prefix DIR] [--sha256 HEX] [--symbols]
        build.sh check <release-dir>
        build.sh verify <x64|aarch64> <code-image>
@@ -113,6 +114,16 @@ expect "no command" 2 "" "$usage" -- "$script"
 expect "an unknown command" 2 "" "$usage" -- "$script" make
 expect "an unknown build option" 2 "" "$usage" -- "$script" build --instal
 expect "verify, too many arguments" 2 "" "$usage" -- "$script" verify x64 a b
+# A development build (--only) is refused before anything is built.
+sets="x64:DEBUG aarch64:DEBUG x64:RELEASE aarch64:RELEASE x64:GUARDED aarch64:GUARDED"
+expect "build --only, no set named" 2 "" "$usage" -- "$script" build --only
+expect "build --only, an unknown set" 1 "" "build.sh: --only: 'x64:debug': not a set; the sets are $sets" -- \
+    "$script" build --only x64:debug
+expect "build --only, with --install" 1 "" "build.sh: --only builds no release, so there is nothing to --install" -- \
+    "$script" build --only x64:DEBUG --install
+expect "build --only, with --prefix" 1 "" \
+    "build.sh: --only builds no release, so there is nothing to install under --prefix" -- \
+    "$script" build --prefix "$tmp/p" --only aarch64:GUARDED
 expect "verify, an unknown arch" 1 "" "build.sh: verify: arch is x64 or aarch64, not 'X64'" -- \
     "$script" verify X64 "$tmp/none.fd"
 expect "verify, no image" 1 "" "build.sh: x64: no image at $tmp/none.fd" -- \

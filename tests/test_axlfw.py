@@ -245,6 +245,21 @@ class PatchCheckTests(unittest.TestCase):
                 [f"0009-test.patch: no object compiled from the patched {ws}/overlay/Pkg/Include/k.h"],
             )
 
+    def test_not_compiled_by_some_sets(self) -> None:
+        # `--only`: the sets built may compile none of a patch's files; the
+        # file not compiled is then no problem, but one compiled from the
+        # source still is.
+        with tempfile.TemporaryDirectory() as t:
+            ws, src, out, patches = self.tree(t)
+            (out / "a.obj.deps").write_text(f"{out}/a.obj:  {ws}/overlay/Pkg/Dxe/a.c\n")
+            builds = [ws / "Build/P/DEBUG_GCC/X64"]
+            self.assertEqual(checks.check_patches(patches, ("0009-test.patch",), ws, src, builds, False), [])
+            (out / "b.obj.deps").write_text(f"{out}/b.obj:  {src}/Pkg/Include/k.h\n")
+            self.assertEqual(
+                checks.check_patches(patches, ("0009-test.patch",), ws, src, builds, False),
+                [f"0009-test.patch: 1 objects compiled from the unpatched {src}/Pkg/Include/k.h, first {out}/b.obj.deps"],
+            )
+
     def test_required_list(self) -> None:
         self.assertEqual(
             checks.REQUIRED_PATCHES,
@@ -296,20 +311,21 @@ class PatchCheckTests(unittest.TestCase):
         ):
             self.assertEqual(release.assemble(a), 1)
         self.assertEqual(err.getvalue(), "FAIL: 0007: no\n")
-        build = "/nonexistent/ws/Build"
+        sets = "/nonexistent/ws/sets"
         patched.assert_called_once_with(
             a.patches,
             checks.REQUIRED_PATCHES,
             a.ws,
             a.src,
             [
-                Path(f"{build}/OvmfX64/DEBUG_GCC/X64"),
-                Path(f"{build}/ArmVirtQemu-AArch64/DEBUG_GCC/AARCH64"),
-                Path(f"{build}/OvmfX64/RELEASE_GCC/X64"),
-                Path(f"{build}/ArmVirtQemu-AArch64/RELEASE_GCC/AARCH64"),
-                Path("/nonexistent/ws/guarded/Build/OvmfX64/DEBUG_GCC/X64"),
-                Path("/nonexistent/ws/guarded/Build/ArmVirtQemu-AArch64/DEBUG_GCC/AARCH64"),
+                Path(f"{sets}/x64-debug/Build/OvmfX64/DEBUG_GCC/X64"),
+                Path(f"{sets}/aarch64-debug/Build/ArmVirtQemu-AArch64/DEBUG_GCC/AARCH64"),
+                Path(f"{sets}/x64-release/Build/OvmfX64/RELEASE_GCC/X64"),
+                Path(f"{sets}/aarch64-release/Build/ArmVirtQemu-AArch64/RELEASE_GCC/AARCH64"),
+                Path(f"{sets}/x64-guarded/Build/OvmfX64/DEBUG_GCC/X64"),
+                Path(f"{sets}/aarch64-guarded/Build/ArmVirtQemu-AArch64/DEBUG_GCC/AARCH64"),
             ],
+            True,
         )
 
     def test_repository_patches_are_required(self) -> None:
@@ -603,13 +619,18 @@ class DescriptorTests(unittest.TestCase):
         self.assertEqual(
             [str(release.Image(a, f).build(ws, "GCC")) for f in checks.FLAVOURS for a in checks.ARCHES],
             [
-                "/w/Build/OvmfX64/DEBUG_GCC",
-                "/w/Build/ArmVirtQemu-AArch64/DEBUG_GCC",
-                "/w/Build/OvmfX64/RELEASE_GCC",
-                "/w/Build/ArmVirtQemu-AArch64/RELEASE_GCC",
-                "/w/guarded/Build/OvmfX64/DEBUG_GCC",
-                "/w/guarded/Build/ArmVirtQemu-AArch64/DEBUG_GCC",
+                "/w/sets/x64-debug/Build/OvmfX64/DEBUG_GCC",
+                "/w/sets/aarch64-debug/Build/ArmVirtQemu-AArch64/DEBUG_GCC",
+                "/w/sets/x64-release/Build/OvmfX64/RELEASE_GCC",
+                "/w/sets/aarch64-release/Build/ArmVirtQemu-AArch64/RELEASE_GCC",
+                "/w/sets/x64-guarded/Build/OvmfX64/DEBUG_GCC",
+                "/w/sets/aarch64-guarded/Build/ArmVirtQemu-AArch64/DEBUG_GCC",
             ],
+        )
+        # build.sh's build_set: the same directories, by the same names.
+        self.assertEqual(
+            [img.name for img in release.IMAGES],
+            ["x64:DEBUG", "aarch64:DEBUG", "x64:RELEASE", "aarch64:RELEASE", "x64:GUARDED", "aarch64:GUARDED"],
         )
         self.assertEqual(release.Image("aarch64", "GUARDED").report(ws), Path("/w/report-AARCH64-GUARDED.txt"))
         self.assertEqual(release.Image("x64", "GUARDED").files, {
@@ -1778,8 +1799,8 @@ class BootChecksTests(unittest.TestCase):
 
 
     def test_guest_apps(self) -> None:
-        # build.sh's guest_apps loop builds each of these, for each arch.
-        w = Path("/w/Build")
+        # build.sh's guest_apps loop builds each of these, for each arch, in ws/apps.
+        w = Path("/w/apps/Build")
         self.assertEqual(
             release.guest_apps(Path("/w"), "GCC"),
             {
@@ -2686,9 +2707,9 @@ class IsaTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                ("OVMF_CODE", ws / "Build/OvmfX64/DEBUG_GCC/X64", [ws / "overlay", src]),
-                ("OVMF_CODE", ws / "Build/OvmfX64/RELEASE_GCC/X64", [ws / "overlay", src]),
-                ("OVMF_CODE", ws / "guarded/Build/OvmfX64/DEBUG_GCC/X64", [ws / "overlay", src]),
+                ("OVMF_CODE", ws / "sets/x64-debug/Build/OvmfX64/DEBUG_GCC/X64", [ws / "overlay", src]),
+                ("OVMF_CODE", ws / "sets/x64-release/Build/OvmfX64/RELEASE_GCC/X64", [ws / "overlay", src]),
+                ("OVMF_CODE", ws / "sets/x64-guarded/Build/OvmfX64/DEBUG_GCC/X64", [ws / "overlay", src]),
             ],
         )
 
@@ -3634,6 +3655,120 @@ class HardwareImagesTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "FAIL: hardware_images.x64: 'x64' is of flavour 'DEBUG', not RELEASE\n")
 
 
+class OnlyTests(unittest.TestCase):
+    """`build.sh build --only`: some sets built and checked, never a release (DESIGN §4.47)."""
+
+    def args(self, root: Path, only: tuple[release.Image, ...]) -> release.AssembleArgs:
+        return release.AssembleArgs(
+            ws=root / "ws", src=root / "src", dist=root / "dist", stage=root / "stage",
+            release="edk2-stable202611-r9", tag="t", commit="c", url="u", fixes=[], toolchain="GCC",
+            release_date="01/01/2026", compilers={}, defines={}, pcds={}, patches=[Path("/p/0001-x.patch")],
+            repo_commit="none", repo_dirty=0, built_by="local", qemu_dir=None, only=only,
+        )  # fmt: skip
+
+    def test_select(self) -> None:
+        x64d, aar = release.Image("x64", "DEBUG"), release.Image("aarch64", "RELEASE")
+        # IMAGES' order, whatever the order named; a name twice is one set.
+        self.assertEqual(release.select(["aarch64:RELEASE", "x64:DEBUG", "x64:DEBUG"]), (x64d, aar))
+        self.assertEqual(release.select(["x64:GUARDED"]), (release.Image("x64", "GUARDED"),))
+        sets = "x64:DEBUG, aarch64:DEBUG, x64:RELEASE, aarch64:RELEASE, x64:GUARDED, aarch64:GUARDED"
+        for names, want in (
+            (["x64:debug"], f"--only: 'x64:debug': the sets are {sets}"),
+            (["x64:DEBUG", "arm:DEBUG", ""], f"--only: 'arm:DEBUG', '': the sets are {sets}"),
+            ([], f"--only: no set: the sets are {sets}"),
+        ):
+            with self.subTest(names=names), self.assertRaises(ValueError) as err:
+                release.select(names)
+            self.assertEqual(str(err.exception), want)
+
+    def run_only(self, only: tuple[release.Image, ...], boot_problems: list[str]) -> tuple[int, str, mock.MagicMock, mock.MagicMock, Path]:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        a = self.args(root, only)
+        err = io.StringIO()
+        with (
+            mock.patch.object(release, "stage_images", return_value=[]) as staged,
+            mock.patch.object(release, "static_checks", return_value=({}, [])),
+            mock.patch.object(release, "volinfo_checks", return_value=[]),
+            mock.patch.object(release, "isa_checks", return_value=({}, [])),
+            mock.patch.object(release, "check_hardware_images", return_value=[]) as hardware,
+            mock.patch.object(release, "licenses", side_effect=AssertionError("packing")),
+            mock.patch.object(checks, "build_facts", return_value=({}, [])),
+            mock.patch.object(checks, "check_patches", return_value=[]) as patched,
+            mock.patch.object(release, "boot_checks", return_value=({}, boot_problems)) as booted,
+            contextlib.redirect_stderr(err),
+        ):
+            rc = release.assemble(a)
+        self.assertEqual(staged.call_args.args[3], only)
+        # hardware_images reads no build: checked whatever the sets.
+        hardware.assert_called_once_with(
+            release.HARDWARE_IMAGES, {i.dir: {"arch": i.arch, "flavour": i.flavour} for i in release.IMAGES}
+        )
+        return rc, err.getvalue(), patched, booted, root
+
+    def test_never_packs(self) -> None:
+        only = (release.Image("x64", "DEBUG"), release.Image("x64", "GUARDED"))
+        rc, err, patched, booted, root = self.run_only(only, [])
+        self.assertEqual(rc, 0)
+        rule = "=" * 72
+        self.assertEqual(
+            err,
+            f"{rule}\n"
+            "DEVELOPMENT BUILD (--only x64:DEBUG,x64:GUARDED): NOT A RELEASE.\n"
+            "Only these sets were built and checked, and its checks passed; the check across sets\n"
+            "(every patched file compiled by some build) did not run. Nothing was packed:\n"
+            "dist/ holds no release, and none may be made from this build.\n"
+            f"{rule}\n",
+        )
+        self.assertFalse((root / "dist").exists())
+        # The stage has no release's name.
+        self.assertEqual(sorted(p.name for p in (root / "stage").iterdir()), ["DEVELOPMENT-BUILD-NOT-A-RELEASE"])
+        # Only the sets named, their builds, and their arch's applications.
+        self.assertEqual(
+            patched.call_args.args[4],
+            [
+                root / "ws/sets/x64-debug/Build/OvmfX64/DEBUG_GCC/X64",
+                root / "ws/sets/x64-guarded/Build/OvmfX64/DEBUG_GCC/X64",
+            ],
+        )
+        self.assertIs(patched.call_args.args[5], False)
+        apps, images = booted.call_args.args[4], booted.call_args.args[5]
+        self.assertEqual(images, only)
+        self.assertEqual({arch for per in apps.values() for arch in per}, {"x64"})
+
+    def test_failure_said(self) -> None:
+        rc, err, _, _, root = self.run_only((release.Image("aarch64", "RELEASE"),), ["aarch64 RELEASE: no"])
+        self.assertEqual(rc, 1)
+        rule = "=" * 72
+        self.assertEqual(
+            err,
+            "FAIL: aarch64 RELEASE: no\n"
+            f"{rule}\n"
+            "DEVELOPMENT BUILD (--only aarch64:RELEASE): NOT A RELEASE.\n"
+            "Only these sets were built and checked, and its checks FAILED; the check across sets\n"
+            "(every patched file compiled by some build) did not run. Nothing was packed:\n"
+            "dist/ holds no release, and none may be made from this build.\n"
+            f"{rule}\n",
+        )
+        self.assertFalse((root / "dist").exists())
+
+    def test_cli_refuses_an_unknown_set(self) -> None:
+        from axlfw import __main__ as cli  # noqa: PLC0415
+
+        err = io.StringIO()
+        argv = ["assemble", *[x for n in ("ws", "src", "dist", "stage") for x in (f"--{n}", "/nonexistent")]]
+        argv += [x for n in ("release", "tag", "commit", "url", "toolchain", "release-date", "repo-commit", "built-by")
+                 for x in (f"--{n}", "x")]  # fmt: skip
+        argv += ["--repo-dirty", "0", "--only", "x64:DEBUG", "--only", "x64:NOOPT"]
+        with contextlib.redirect_stderr(err), mock.patch.object(release, "assemble", side_effect=AssertionError):
+            self.assertEqual(cli.main(argv), 2)
+        self.assertEqual(
+            err.getvalue(),
+            "build.sh: --only: 'x64:NOOPT': the sets are x64:DEBUG, aarch64:DEBUG, x64:RELEASE, aarch64:RELEASE,"
+            " x64:GUARDED, aarch64:GUARDED\n",
+        )
+
+
 class BuildShTests(unittest.TestCase):
     """build.sh's functions, sourced as the script runs them (set -euo pipefail)."""
 
@@ -3649,6 +3784,123 @@ class BuildShTests(unittest.TestCase):
                 env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(t).parent)},
             )
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "none -1\n", ""))
+
+    def sourced(self, line: str, *args: str) -> tuple[int, str, str]:
+        """line run with build.sh sourced, as the tests source it."""
+        here = Path(__file__).resolve().parent.parent
+        r = subprocess.run(
+            ["bash", "-c", f'. "$1"; shift; {line}', "-", str(here / "build.sh"), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return r.returncode, r.stdout, r.stderr
+
+    def test_only_sets(self) -> None:
+        # build.sh's names are release.py's.
+        self.assertEqual(
+            self.sourced('printf "%s\\n" "${all_sets[@]}"'), (0, "".join(f"{i.name}\n" for i in release.IMAGES), "")
+        )
+        # The build's order, each once, whatever the order named.
+        self.assertEqual(
+            self.sourced('only_sets "$1"', "x64:GUARDED,aarch64:RELEASE,x64:GUARDED"),
+            (0, "aarch64:RELEASE\nx64:GUARDED\n", ""),
+        )
+        self.assertEqual(self.sourced('only_sets "$1"', "x64:DEBUG"), (0, "x64:DEBUG\n", ""))
+        sets = "x64:DEBUG aarch64:DEBUG x64:RELEASE aarch64:RELEASE x64:GUARDED aarch64:GUARDED"
+        for given, bad in (
+            ("x64:debug", "'x64:debug'"),
+            ("x64:DEBUG,arm:DEBUG,x64", "'arm:DEBUG' 'x64'"),
+            ("x64:DEBUG,", "''"),
+            (",x64:DEBUG", "''"),
+            ("x64:DEBUG,,aarch64:DEBUG", "''"),
+            ("", "''"),
+            ("x64:DEBUG x64:RELEASE", "'x64:DEBUG x64:RELEASE'"),
+        ):
+            with self.subTest(given=given):
+                self.assertEqual(
+                    self.sourced('only_sets "$1"', given),
+                    (1, "", f"build.sh: --only: {bad}: not a set; the sets are {sets}\n"),
+                )
+
+    def test_set_jobs(self) -> None:
+        for jobs, at_once, want in ((4, 1, "4"), (4, 2, "2"), (4, 4, "1"), (4, 7, "1"), (12, 7, "1"), (12, 3, "4"), (5, 2, "2")):
+            with self.subTest(jobs=jobs, at_once=at_once):
+                self.assertEqual(self.sourced('set_jobs "$1" "$2"', str(jobs), str(at_once)), (0, f"{want}\n", ""))
+
+    def test_at_once_for(self) -> None:
+        # Never more builds than jobs (each has one at least) or tasks.
+        for wanted, jobs, tasks, want in (("1", 4, 7, "1"), ("3", 4, 7, "3"), ("7", 4, 7, "4"), ("7", 12, 7, "7"),
+                                          ("9", 12, 2, "2")):  # fmt: skip
+            with self.subTest(wanted=wanted, jobs=jobs, tasks=tasks):
+                self.assertEqual(
+                    self.sourced('at_once_for "$@"', wanted, str(jobs), str(tasks)), (0, f"{want}\n", "")
+                )
+        for bad in ("0", "two", "", "-1"):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    self.sourced('at_once_for "$@"', bad, "4", "7"),
+                    (1, "", f"build.sh: AXLFW_SET_BUILDS must be a positive number, not '{bad}'\n"),
+                )
+
+    def test_arches_and_logs(self) -> None:
+        self.assertEqual(self.sourced('arches_of "$@"', "aarch64:GUARDED", "x64:RELEASE"), (0, "X64\nAARCH64\n", ""))
+        self.assertEqual(self.sourced('arches_of "$@"', "aarch64:DEBUG"), (0, "AARCH64\n", ""))
+        self.assertEqual(
+            self.sourced('ws=/w; for t in "$@"; do task_log "$t"; done', "x64:GUARDED", "aarch64:RELEASE", "apps"),
+            (0, "/w/build-X64-GUARDED.log\n/w/build-AARCH64-RELEASE.log\n/w/build-apps.log\n", ""),
+        )
+
+    def run_sets(self, at_once: int, *tasks: str) -> tuple[int, str, str, list[str]]:
+        """run_sets with a stand-in run_task: a task "<name>:<seconds>:<status>"
+        sleeps, records its start and end in a file, and exits with status."""
+        with tempfile.TemporaryDirectory() as t:
+            rec = Path(t) / "rec"
+            line = (
+                f'ws={t}; at_once={at_once}; set_n=1; '
+                'task_log() { echo "$ws/${1%%:*}.log"; }; '
+                'run_task() { local n=${1%%:*} r=${1#*:}; echo "start $n" >>"$ws/rec"; '
+                'echo "$n log line" >"$ws/$n.log"; sleep "${r%%:*}"; echo "end $n" >>"$ws/rec"; return "${r#*:}"; }; '
+                'run_sets "$@"'
+            )
+            rc, out, err = self.sourced(line, *tasks)
+            order = rec.read_text().split("\n")[:-1] if rec.exists() else []
+            out = re.sub(r"(done in|FAILED after) \d+ s", r"\1 N s", out)
+            return rc, out, err.replace(t, "<ws>"), order
+
+    def test_run_sets(self) -> None:
+        # One at a time: each ends before the next starts.
+        rc, out, err, order = self.run_sets(1, "a:0.1:0", "b:0.1:0")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(order, ["start a", "end a", "start b", "end b"])
+        self.assertEqual(
+            out,
+            "+ a:0.1:0: started (1 jobs; 1 at a time)\n+ a:0.1:0: done in N s\n"
+            "+ b:0.1:0: started (1 jobs; 1 at a time)\n+ b:0.1:0: done in N s\n",
+        )
+        # Two at a time: b starts before a ends, c only when one has ended.
+        rc, out, err, order = self.run_sets(2, "a:0.6:0", "b:0.2:0", "c:0.1:0")
+        self.assertEqual((rc, err), (0, ""))
+        # (The two started together may record their starts in either order.)
+        self.assertEqual(sorted(order[:2]), ["start a", "start b"])
+        self.assertEqual(order[2:], ["end b", "start c", "end c", "end a"])
+
+    def test_run_sets_failure(self) -> None:
+        # After a failure nothing more starts; the running are waited for;
+        # each failure is said with its log's end, after all have ended.
+        rc, out, err, order = self.run_sets(2, "a:0.6:0", "b:0.1:3", "c:0.1:0")
+        self.assertEqual(rc, 1)
+        self.assertEqual((sorted(order[:2]), order[2:]), (["start a", "start b"], ["end b", "end a"]))
+        self.assertEqual(
+            out,
+            "+ a:0.6:0: started (1 jobs; 2 at a time)\n+ b:0.1:3: started (1 jobs; 2 at a time)\n"
+            "+ b:0.1:3: FAILED after N s\n+ a:0.6:0: done in N s\n",
+        )
+        self.assertEqual(
+            err,
+            "build.sh: b:0.1:3 failed; the end of <ws>/b.log:\n"
+            "b log line\nbuild.sh: 1 of the builds failed (above); the rest were not started\n",
+        )
 
     def test_pin_x64_march(self) -> None:
         here = Path(__file__).resolve().parent.parent

@@ -10,6 +10,12 @@
 #       booted), and pack dist/: the release tarball,
 #       a symbols tarball per arch, SHA256SUMS. --install then installs
 #       that tarball, as `install` does.
+#   build.sh build --only <set>[,<set>...] [--edk2 DIR]
+#       A development build: only those sets (x64:DEBUG, aarch64:DEBUG,
+#       x64:RELEASE, aarch64:RELEASE, x64:GUARDED, aarch64:GUARDED), built
+#       and checked as a release's are, but for the checks across sets.
+#       Never a release: nothing is packed, dist/ is left empty, and
+#       --install is refused.
 #   build.sh install --from <tarball|release-tag> [--prefix DIR] [--sha256 HEX] [--symbols]
 #       Verify a release's sha256 and install it (lib/axlfw/install.py).
 #   build.sh check <release-dir>
@@ -41,7 +47,15 @@
 # for the virtio-fs one (skipped, said, without it; AXLFW_REQUIRE_VIRTIOFS=1
 # makes its absence a failure). The build runs at nice 19 with
 # JOBS jobs (default: the CPUs this process may use, `nproc`; CI sets 4).
+# Each set builds in a workspace of its own, AXLFW_SET_BUILDS of them at a
+# time (default: set_builds below), JOBS shared among them; each set's
+# build log is its own, work/ws/build-<ARCH>-<FLAVOUR>.log (DESIGN §4.47).
 set -euo pipefail
+# run_sets waits with `wait -n -p` (bash 5.1).
+((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))) || {
+    echo "build.sh: bash $BASH_VERSION; 5.1 or later is needed" >&2
+    exit 1
+}
 
 tag="edk2-stable202611"
 commit=556dcfb466e9f05affeaff881d738807f8156d3c
@@ -69,6 +83,7 @@ die() {
 usage() {
     cat >&2 <<EOF
 usage: $prog build [--edk2 DIR] [--install] [--prefix DIR]
+       $prog build --only <set>[,<set>...] [--edk2 DIR]
        $prog install --from <tarball|release-tag> [--prefix DIR] [--sha256 HEX] [--symbols]
        $prog check <release-dir>
        $prog verify <x64|aarch64> <code-image>
@@ -265,6 +280,123 @@ pin_x64_march() {
     done
 }
 
+# The image sets, as `--only` names them, in the build's order.
+all_sets=(x64:DEBUG aarch64:DEBUG x64:RELEASE aarch64:RELEASE x64:GUARDED aarch64:GUARDED)
+
+# only_sets <list>: the sets a comma-separated --only list names, one a
+# line, in all_sets' order, each once; dies naming any that is not a set.
+only_sets() {
+    local list=$1 name s bad=() names=()
+    local -A want=() known=()
+    for s in "${all_sets[@]}"; do
+        known[$s]=1
+    done
+    # A trailing comma would be dropped by the split: an empty name is said.
+    [[ -n "$list" && "$list" != *, && "$list" != ,* && "$list" != *,,* ]] || bad+=("''")
+    IFS=, read -r -a names <<<"$list"
+    for name in "${names[@]}"; do
+        [[ -n "$name" ]] || continue
+        if [[ -n "${known[$name]:-}" ]]; then
+            want[$name]=1
+        else
+            bad+=("'$name'")
+        fi
+    done
+    if ((${#bad[@]})); then
+        die "--only: ${bad[*]}: not a set; the sets are ${all_sets[*]}"
+    fi
+    for s in "${all_sets[@]}"; do
+        [[ -z "${want[$s]:-}" ]] || echo "$s"
+    done
+}
+
+# set_builds <jobs> <tasks>: how many of tasks builds run at a time when
+# AXLFW_SET_BUILDS is unset (DESIGN §4.47).
+set_builds() {
+    echo 1
+}
+
+# set_jobs <jobs> <at_once>: the jobs each of at_once builds at a time is
+# given: jobs shared out, at least one each.
+set_jobs() {
+    local n=$(($1 / $2))
+    ((n >= 1)) || n=1
+    echo "$n"
+}
+
+# at_once_for <wanted> <jobs> <tasks>: how many builds run at once: wanted
+# (AXLFW_SET_BUILDS, or set_builds), but never more than jobs (each build
+# has at least one job, and JOBS is the build's whole share of the host) or
+# than tasks. Dies on a wanted that is not a positive number.
+at_once_for() {
+    local n=$1
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "AXLFW_SET_BUILDS must be a positive number, not '$n'"
+    ((n <= $2)) || n=$2
+    ((n <= $3)) || n=$3
+    echo "$n"
+}
+
+# arches_of <set...>: the arches of the sets, in edk2's names (X64, AARCH64).
+arches_of() {
+    [[ " $* " != *" x64:"* ]] || echo X64
+    [[ " $* " != *" aarch64:"* ]] || echo AARCH64
+}
+
+# task_log <task>: a task's log: a set's build log (arch:FLAVOUR), or the
+# guest applications' (apps), which names the one that failed last.
+task_log() {
+    local arch=${1%%:*}
+    case "$1" in
+        apps) echo "$ws/build-apps.log" ;;
+        *) echo "$ws/build-${arch^^}-${1#*:}.log" ;;
+    esac
+}
+
+# run_sets <task...>: each task (run_task <task>) in a subshell of its own,
+# at_once at a time, the next started as one ends. Each says when it starts
+# and how long it took. After a failure no task is started; those running
+# are waited for, then each failure is said with its log's end (task_log),
+# so the logs stay one per task and nothing interleaves.
+run_sets() {
+    local t pid status took
+    local -A task=() began=()
+    local -a failed=()
+    reap() {
+        pid=""
+        status=0
+        wait -n -p pid "${!task[@]}" || status=$?
+        took=$(($(date +%s) - began[$pid]))
+        if ((status)); then
+            failed+=("${task[$pid]}")
+            echo "+ ${task[$pid]}: FAILED after ${took} s"
+        else
+            echo "+ ${task[$pid]}: done in ${took} s"
+        fi
+        unset "task[$pid]" "began[$pid]"
+    }
+    for t in "$@"; do
+        while ((${#task[@]} >= at_once)); do
+            reap
+        done
+        ((${#failed[@]} == 0)) || break
+        (run_task "$t") &
+        task[$!]=$t
+        began[$!]=$(date +%s)
+        echo "+ $t: started ($set_n jobs; $at_once at a time)"
+    done
+    while ((${#task[@]})); do
+        reap
+    done
+    ((${#failed[@]} == 0)) && return 0
+    for t in "${failed[@]}"; do
+        local log
+        log=$(task_log "$t")
+        echo "$prog: $t failed; the end of $log:" >&2
+        tail -40 "$log" >&2
+    done
+    die "${#failed[@]} of the builds failed (above); the rest were not started"
+}
+
 # Sourced (by the tests): the functions above, and nothing run.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
@@ -309,9 +441,14 @@ case "${1:-}" in
 esac
 
 fetch_only=${fetch_only:-0}
-edk2="" install=0 prefix=""
+edk2="" install=0 prefix="" only=""
 while (($#)); do
     case "$1" in
+        --only)
+            (($# >= 2)) || usage
+            only=$2
+            shift 2
+            ;;
         --edk2)
             (($# >= 2)) || usage
             edk2=$(cd "$2" && pwd) || die "--edk2: no directory $2"
@@ -330,6 +467,16 @@ while (($#)); do
     esac
 done
 
+if [[ -n "$only" ]]; then
+    ((install == 0)) || die "--only builds no release, so there is nothing to --install"
+    [[ -z "$prefix" ]] || die "--only builds no release, so there is nothing to install under --prefix"
+    mapfile -t sets < <(only_sets "$only")
+    # (A process substitution's failure is not seen: an empty list is.)
+    ((${#sets[@]})) || exit 1
+    echo "$prog: DEVELOPMENT BUILD (--only ${sets[*]}): not a release; nothing will be packed" >&2
+else
+    sets=("${all_sets[@]}")
+fi
 jobs=${JOBS:-$(default_jobs)}
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive number, not '$jobs'"
 aa64_prefix=${GCC_AARCH64_PREFIX:-aarch64-linux-gnu-}
@@ -557,12 +704,14 @@ done
             "(found: $(command -v build || echo none))"
     pin_x64_march "$CONF_PATH/tools_def.txt" "$x64_march" "${flavours[@]}"
     echo "+ X64 C compiled for baseline x86-64: $x64_march on the X64 CC_FLAGS of $CONF_PATH/tools_def.txt"
-    # edk2_build <name> <target> <dsc> <arch> <opts...> -- <pcds...>: name
-    # (DEBUG, RELEASE, GUARDED) names its log and build report.
+    # edk2_build <name> <target> <dsc> <arch> <opts...> -- <pcds...>: one
+    # edk2 build, in WORKSPACE, with set_n jobs; name (DEBUG, RELEASE,
+    # GUARDED) names its log and build report. Its failure is the caller's
+    # to say (run_sets), with the log's end.
     edk2_build() {
         local name=$1 target=$2 dsc=$3 arch=$4 a
         shift 4
-        local -a cmd=(build -t "$toolchain" -b "$target" -p "$dsc" -a "$arch" -n "$jobs"
+        local -a cmd=(build -t "$toolchain" -b "$target" -p "$dsc" -a "$arch" -n "$set_n"
             --pcd "PcdFirmwareVersionString=L$tag\\0"
             --pcd "PcdFirmwareReleaseDateString=L$release_date\\0")
         while (($#)) && [[ "$1" != -- ]]; do
@@ -579,50 +728,82 @@ done
         # written after the images and does not change their bytes
         # (DESIGN §4.22).
         cmd+=(-y "$ws/report-$arch-$name.txt" -Y LIBRARY -Y FLASH)
-        echo "+ ${cmd[*]}"
-        nice -n 19 "${cmd[@]}" >"$ws/build-$arch-$name.log" 2>&1 || {
-            tail -40 "$ws/build-$arch-$name.log" >&2
-            die "the $arch $name build failed (log: $ws/build-$arch-$name.log)"
-        }
+        # The command heads its own log, not the console: the sets build
+        # at once, and each log is one build's alone.
+        echo "+ (WORKSPACE=$WORKSPACE) ${cmd[*]}" >"$ws/build-$arch-$name.log"
+        nice -n 19 "${cmd[@]}" >>"$ws/build-$arch-$name.log" 2>&1
     }
-    for target in "${flavours[@]}"; do
-        edk2_build "$target" "$target" OvmfPkg/OvmfPkgX64.dsc X64 "${common_opts[@]}" -- "${common_pcds[@]}"
-        edk2_build "$target" "$target" ArmVirtPkg/ArmVirtQemu.dsc AARCH64 "${common_opts[@]}" "${aa64_opts[@]}" \
-            -- "${common_pcds[@]}" "${aa64_pcds[@]}"
-    done
-    # GUARDED in a workspace of its own, ws/guarded, with a copy of the
-    # pinned Conf: its Build/ is apart from DEBUG's, since a DSC's
-    # OUTPUT_DIRECTORY cannot be set from the command line.
-    mkdir -p "$ws/guarded"
-    cp -R "$CONF_PATH" "$ws/guarded/Conf"
-    (
-        export WORKSPACE="$ws/guarded" CONF_PATH="$ws/guarded/Conf"
-        edk2_build GUARDED DEBUG OvmfPkg/OvmfPkgX64.dsc X64 "${common_opts[@]}" -- "${common_pcds[@]}" \
-            "${guard_pcds[@]}"
-        edk2_build GUARDED DEBUG ArmVirtPkg/ArmVirtQemu.dsc AARCH64 "${common_opts[@]}" "${aa64_opts[@]}" \
-            -- "${common_pcds[@]}" "${aa64_pcds[@]}" "${guard_pcds[@]}"
-    )
-    # The boot checks' guest applications (lib/axlfw/release.py's APPS),
-    # each for each arch: a package of this repository's under tests/, read
-    # only, after the source on PACKAGES_PATH. Each entry: its directory, its
-    # DSC, its log's name, and the check it is for.
-    guest_apps=(
-        "guard-overrun AxlFwGuardPkg/AxlFwGuardPkg.dsc overrun guard-check"
-        "tpm-pcr AxlFwTpmPkg/AxlFwTpmPkg.dsc pcrread TPM-check"
-        "repro ReproPkg/ReproPkg.dsc repro TCP-and-virtio-fs-check"
-    )
-    for entry in "${guest_apps[@]}"; do
-        read -r dir dsc name what <<<"$entry"
-        for arch in X64 AARCH64; do
-            cmd=(build -t "$toolchain" -b DEBUG -p "$dsc" -a "$arch" -n "$jobs")
-            echo "+ ${cmd[*]} (PACKAGES_PATH adds $here/tests/$dir)"
-            PACKAGES_PATH="$PACKAGES_PATH:$here/tests/$dir" nice -n 19 "${cmd[@]}" \
-                >"$ws/build-$arch-$name.log" 2>&1 || {
-                tail -40 "$ws/build-$arch-$name.log" >&2
-                die "the $arch $what application build failed (log: $ws/build-$arch-$name.log)"
-            }
+    # build_set <arch:FLAVOUR>: one image set, in its own workspace
+    # (release.py's Image.workspace: ws/sets/<arch>-<flavour>) with a copy
+    # of the pinned Conf, so that sets build at once and GUARDED's DEBUG
+    # build is apart from DEBUG's (a DSC's OUTPUT_DIRECTORY cannot be set
+    # from the command line).
+    build_set() {
+        local arch=${1%%:*} flavour=${1#*:} target sws
+        target=$flavour
+        [[ $flavour != GUARDED ]] || target=DEBUG
+        sws="$ws/sets/$arch-${flavour,,}"
+        # Its log from the start, so a failure here is in it too.
+        { mkdir -p "$sws" && cp -R "$CONF_PATH" "$sws/Conf"; } 2>"$ws/build-${arch^^}-$flavour.log" || return 1
+        local -a pcds=("${common_pcds[@]}")
+        [[ $arch == x64 ]] || pcds+=("${aa64_pcds[@]}")
+        [[ $flavour != GUARDED ]] || pcds+=("${guard_pcds[@]}")
+        export WORKSPACE="$sws" CONF_PATH="$sws/Conf"
+        if [[ $arch == x64 ]]; then
+            edk2_build "$flavour" "$target" OvmfPkg/OvmfPkgX64.dsc X64 "${common_opts[@]}" -- "${pcds[@]}"
+        else
+            edk2_build "$flavour" "$target" ArmVirtPkg/ArmVirtQemu.dsc AARCH64 "${common_opts[@]}" \
+                "${aa64_opts[@]}" -- "${pcds[@]}"
+        fi
+    }
+    # build_apps: the boot checks' guest applications (lib/axlfw/release.py's
+    # APPS), each for each arch of the sets, in a workspace of their own
+    # (release.py's apps_workspace: ws/apps): a package of this repository's
+    # under tests/, read only, after the source on PACKAGES_PATH. Each
+    # entry: its directory, its DSC, its log's name, and the check it is
+    # for. Their logs are their own (build-<ARCH>-<name>.log); this task's
+    # own, build-apps.log, says which failed.
+    build_apps() {
+        local entry dir dsc name what arch
+        mkdir -p "$ws/apps"
+        cp -R "$CONF_PATH" "$ws/apps/Conf"
+        export WORKSPACE="$ws/apps" CONF_PATH="$ws/apps/Conf"
+        local -a guest_apps=(
+            "guard-overrun AxlFwGuardPkg/AxlFwGuardPkg.dsc overrun guard-check"
+            "tpm-pcr AxlFwTpmPkg/AxlFwTpmPkg.dsc pcrread TPM-check"
+            "repro ReproPkg/ReproPkg.dsc repro TCP-and-virtio-fs-check"
+        )
+        for entry in "${guest_apps[@]}"; do
+            read -r dir dsc name what <<<"$entry"
+            for arch in "${set_arches[@]}"; do
+                local -a cmd=(build -t "$toolchain" -b DEBUG -p "$dsc" -a "$arch" -n "$set_n")
+                echo "+ (WORKSPACE=$WORKSPACE) ${cmd[*]} (PACKAGES_PATH adds $here/tests/$dir)" |
+                    tee "$ws/build-$arch-$name.log"
+                PACKAGES_PATH="$PACKAGES_PATH:$here/tests/$dir" nice -n 19 "${cmd[@]}" \
+                    >>"$ws/build-$arch-$name.log" 2>&1 || {
+                    tail -40 "$ws/build-$arch-$name.log"
+                    echo "the $arch $what application build failed (log: $ws/build-$arch-$name.log)"
+                    return 1
+                }
+            done
         done
-    done
+    }
+    # run_task <task>: a set's build (arch:FLAVOUR), or the applications (apps).
+    run_task() {
+        case "$1" in
+            apps) build_apps >"$(task_log apps)" 2>&1 ;;
+            *) build_set "$1" ;;
+        esac
+    }
+    # The sets' arches, in edk2's names, for the applications; how many
+    # builds at once, and the jobs each.
+    mapfile -t set_arches < <(arches_of "${sets[@]}")
+    at_once=$(at_once_for "${AXLFW_SET_BUILDS:-$(set_builds "$jobs" "$((${#sets[@]} + 1))")}" "$jobs" \
+        "$((${#sets[@]} + 1))")
+    set_n=$(set_jobs "$jobs" "$at_once")
+    started=$(date +%s)
+    run_sets "${sets[@]}" apps
+    echo "+ every build done in $(($(date +%s) - started)) s ($at_once at a time, $set_n jobs each, JOBS=$jobs)"
 )
 
 after=$(tree_state "$src") || die "cannot read what git says of $src"
@@ -644,7 +825,10 @@ echo "+ the source tree is as it was: nothing written into $src"
 # Stage, check, measure, describe and pack (lib/axlfw/release.py).
 built_by=local
 [[ -z "${GITHUB_ACTIONS:-}" ]] || built_by="github-actions ${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
-args=(assemble --ws "$ws" --src "$src" --dist "$here/dist" --stage "$work/stage"
+# A development build's stage is its own: work/stage keeps a release's.
+stage_dir=$work/stage
+[[ -z "$only" ]] || stage_dir=$work/stage-dev
+args=(assemble --ws "$ws" --src "$src" --dist "$here/dist" --stage "$stage_dir"
     --release "$release" --tag "$tag" --commit "$commit" --url "$url"
     --toolchain "$toolchain" --release-date "$release_date"
     --compiler "x64=gcc $x64_cc" --compiler "aarch64=$aa64_gcc $aa64_cc"
@@ -660,6 +844,11 @@ for f in "${fixes[@]}"; do
     args+=(--fix "$f")
 done
 [[ -z "${QEMU_DIR:-}" ]] || args+=(--qemu-dir "$QEMU_DIR")
+if [[ -n "$only" ]]; then
+    for s in "${sets[@]}"; do
+        args+=(--only "$s")
+    done
+fi
 axlfw "$py" "${args[@]}"
 
 if [[ $install == 1 ]]; then

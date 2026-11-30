@@ -40,6 +40,7 @@ def main(argv: list[str]) -> int:
     a.add_argument("--patch", type=Path, action="append", default=[])
     a.add_argument("--fix", action="append", default=[])
     a.add_argument("--qemu-dir", type=Path)
+    a.add_argument("--only", action="append", default=[], help="arch:FLAVOUR: check only these sets; no release")
 
     c = sub.add_parser("check", help="re-check an unpacked release")
     c.add_argument("--release-dir", type=Path, required=True)
@@ -84,6 +85,11 @@ def main(argv: list[str]) -> int:
     if args.command == "check":
         logs = args.logs or Path.cwd() / "check-logs"
         return release.check(args.release_dir, args.qemu_dir, logs)
+    try:
+        only = release.select(args.only) if args.only else ()
+    except ValueError as err:
+        print(f"build.sh: {err}", file=sys.stderr)
+        return 2
     return release.assemble(
         release.AssembleArgs(
             ws=args.ws,
@@ -105,6 +111,7 @@ def main(argv: list[str]) -> int:
             repo_dirty=args.repo_dirty,
             built_by=args.built_by,
             qemu_dir=args.qemu_dir,
+            only=only,
         )
     )
 

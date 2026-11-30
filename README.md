@@ -76,6 +76,17 @@ broken image, is [docs/PROPERTIES.md](docs/PROPERTIES.md).
 ./build.sh build --edk2 DIR   # against an existing tree at the pinned tag, out of tree
 ```
 
+**A development build, never a release:** `./build.sh build --only <set>[,<set>...]`
+builds and checks only the sets named: `x64:DEBUG`, `aarch64:DEBUG`,
+`x64:RELEASE`, `aarch64:RELEASE`, `x64:GUARDED`, `aarch64:GUARDED`. For
+example, `./build.sh build --only x64:DEBUG,aarch64:RELEASE`. Each set gets
+the same static and boot checks a release build gives it. The one check that
+spans the sets, that every patched file is compiled by some build, is skipped.
+It packs nothing and leaves `dist/` empty. It refuses `--install` and
+`--prefix`, stages into `work/stage-dev/DEVELOPMENT-BUILD-NOT-A-RELEASE`, and
+says `DEVELOPMENT BUILD ... NOT A RELEASE` when it starts and again when it
+ends. A release is only ever the full build, published by CI.
+
 The build never writes into the edk2 source. Prerequisites, the out-of-tree
 layout, CI, and the procedure for moving to a new edk2 tag:
 [docs/BUILDING.md](docs/BUILDING.md).

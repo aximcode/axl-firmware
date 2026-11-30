@@ -384,7 +384,12 @@ def replay(patches: list[Path], src: Path, out: Path) -> list[str]:
 
 
 def check_patches(
-    patches: list[Path], required: tuple[str, ...], ws: Path, src: Path, builds: list[Path]
+    patches: list[Path],
+    required: tuple[str, ...],
+    ws: Path,
+    src: Path,
+    builds: list[Path],
+    every_build: bool = True,
 ) -> list[str]:
     """Each required patch was applied; each file the patches touch is, in
     the workspace's patched copy (ws/overlay), byte for byte the source's
@@ -394,7 +399,9 @@ def check_patches(
     builds are the build's per-arch directories (<platform>/<TARGET>_GCC/<ARCH>);
     their objects' gcc -MMD dependency files (.deps) name every file each
     object was compiled from. A patched file must be named by at least one
-    object, as ws/overlay/<path>, and by none as src/<path>.
+    object, as ws/overlay/<path>, and by none as src/<path>. every_build
+    False (`build.sh build --only`: builds are only some of the sets) drops
+    the first: a patch may touch only files the sets left out compile.
     """
     problems = missing_patches([p.name for p in patches], required)
     overlay = ws / "overlay"
@@ -425,7 +432,7 @@ def check_patches(
                 problems.append(
                     f"{patch.name}: {len(stale)} objects compiled from the unpatched {src / rel}, first {stale[0]}"
                 )
-            if not any((overlay / rel).as_posix() in names for _, names in deps):
+            if every_build and not any((overlay / rel).as_posix() in names for _, names in deps):
                 problems.append(f"{patch.name}: no object compiled from the patched {overlay / rel}")
     return problems
 
