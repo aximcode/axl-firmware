@@ -5,9 +5,12 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 ## edk2-stable202611-r5
 
 One more patch (0020) with a check of its own, and a faster build. The
-images, the release format and the install are as in r4, with one more
-`measured` fact. Built and published by CI from the tag (r4 was a local
-build).
+image sets and their layout, the release format and the install are as in
+r4, with one more `measured` fact. Built and published by CI from the tag with gcc 15.2.0
+(r4 was a local build with gcc 14.4.1 and aarch64-linux-gnu-gcc 14.1.1),
+so every code image and embedded Shell differs from r4's in its bytes on
+both arches; the vars templates are byte-identical. A consumer found no
+difference in behaviour.
 
 - **`0020-warm-reset-cf9.patch`**: on X64 with no i8042 (`-machine
   ...,i8042=off`, axl-sdk's `--no-ps2`, which CONSUMERS.md recommends) a
