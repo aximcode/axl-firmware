@@ -36,9 +36,13 @@ axlvmpool (its commit `4ad98ed`, DESIGN §11 items 101 and 102).
   standard-library only and Python 3.9-compatible.
 - **Never write into a shared edk2 tree** (`--edk2 DIR`): the build is out of
   tree, and must stay so.
-- Heavy work runs niced (`nice -n 19`, `ionice -c3`), at most 4 build jobs. On a
-  shared host, check for other heavy jobs (CI runners) first; prefer letting
+- Heavy work runs niced (`nice -n 19`, `ionice -c3`). Check the load and other
+  heavy jobs (CI runners, other builds, test suites) first: while any runs, use
+  `JOBS=4`; only on an idle host leave `JOBS` unset (all CPUs). Prefer letting
   GitHub-hosted CI build.
+- For development, build only what is being worked on: `build.sh build --only
+  <set>[,<set>]` (README). It never packs; a release is always the full build,
+  from clean.
 - QEMU boot checks never kill a QEMU they did not start.
 
 ## Releases
