@@ -79,7 +79,7 @@ axlvmpool's or axl-sdk's descriptor search; select it explicitly, one of:
   [firmware]
   # <data> is $XDG_DATA_HOME (by default $HOME/.local/share), written out:
   # the file takes absolute paths and expands no variable.
-  X64 = { code = "<data>/axl-firmware/edk2-stable202611-r3/guarded/x64/code.fd", vars = "<data>/axl-firmware/edk2-stable202611-r3/guarded/x64/vars.fd" }
+  X64 = { code = "<data>/axl-firmware/edk2-stable202611-r4/guarded/x64/code.fd", vars = "<data>/axl-firmware/edk2-stable202611-r4/guarded/x64/vars.fd" }
   AARCH64 = "auto"
   ```
 
@@ -118,7 +118,7 @@ Pin both the release tag and its tarball's sha256 in the consumer, as
 rust-osdev's ovmf-prebuilt does:
 
 ```sh
-./build.sh install --from edk2-stable202611-r3 --sha256 <the tarball's sha256>
+./build.sh install --from edk2-stable202611-r4 --sha256 <the tarball's sha256>
 ```
 
 Without `--sha256`, the install trusts the release's own `SHA256SUMS`. With a

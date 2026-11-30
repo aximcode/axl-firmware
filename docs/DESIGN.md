@@ -1666,8 +1666,10 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       axl-sdk's side blocks a pin; tagging and pinning are the owner's call.
     - *axlvmpool's builders* (a virtio-serial driver, memfd RAM, a TPM
       class, a second virtio-fs share) report no firmware change needed.
-      The release notes (CHANGELOG) are final; r4 is ready to tag, held
-      for the owner.
+      The release notes (CHANGELOG) are final. Tagged and published by
+      the owner's decision, 2026-11-29, from the build of `f090f09` (only
+      docs changed after it); the tarball's sha256 is
+      `ea3c446e1285547d52e6240daf7981526e300496b9cb07475d5af186a4e1a8c7`.
 
 ## 5. Open decisions (the owner's)
 
