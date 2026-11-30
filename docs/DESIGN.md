@@ -1660,9 +1660,10 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       now ends before its mid-send chunk change (the body's md5 right).
       §5 item 15's stale-words defect confirmed fixed on both arches
       (console-visual: 152 captures, none unclassified, as on r3).
-      *Firmware fit; not to be pinned* until axl-sdk has made those two
-      fixtures firmware-independent (it will, and say so); pinning is the
-      owner's call after that.
+      *Firmware fit.* axl-sdk then made those two fixtures firmware-
+      independent (axl-sdk `5542c85c`, 2026-11-29: both pass on r3 and r4,
+      x64 and aa64, pooled, with sabotage controls), so nothing on
+      axl-sdk's side blocks a pin; tagging and pinning are the owner's call.
     - *axlvmpool's builders* (a virtio-serial driver, memfd RAM, a TPM
       class, a second virtio-fs share) report no firmware change needed.
       The release notes (CHANGELOG) are final; r4 is ready to tag, held

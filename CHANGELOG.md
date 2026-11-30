@@ -4,8 +4,9 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 
 ## edk2-stable202611-r4
 
-*(Not tagged: held for the owner. Not to be pinned until axl-sdk has made
-two of its tests independent of the old network drain pace; see 0018.)*
+*(Not tagged: held for the owner. axl-sdk has made its two tests that relied
+on the old network drain pace firmware-independent (axl-sdk `5542c85c`,
+passing on r3 and r4, both arches; see 0018), so nothing blocks a pin.)*
 
 Three more patches (0017-0019), each with a check of its own; the
 images, the release format and the install are as in r3, with two more
