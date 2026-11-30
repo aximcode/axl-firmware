@@ -3828,6 +3828,28 @@ class BuildShTests(unittest.TestCase):
             with self.subTest(jobs=jobs, at_once=at_once):
                 self.assertEqual(self.sourced('set_jobs "$1" "$2"', str(jobs), str(at_once)), (0, f"{want}\n", ""))
 
+    def test_set_builds(self) -> None:
+        # Two jobs a set (DESIGN §4.47's measurements): JOBS halved, one at
+        # least, and no more than the sets (the tasks but the applications).
+        for jobs, tasks, want in ((1, 7, "1"), (2, 7, "1"), (3, 7, "1"), (4, 7, "2"), (5, 7, "2"), (8, 7, "4"),
+                                  (12, 7, "6"), (16, 7, "6"), (4, 2, "1"), (12, 2, "1"), (12, 3, "2"),
+                                  (12, 1, "1")):  # fmt: skip
+            with self.subTest(jobs=jobs, tasks=tasks):
+                self.assertEqual(self.sourced('set_builds "$1" "$2"', str(jobs), str(tasks)), (0, f"{want}\n", ""))
+        # As the build uses it: then capped, and the jobs shared out. One set
+        # (an --only build) gets every job, the applications after it.
+        for jobs, tasks, at_once, each in ((4, 7, "2", "2"), (12, 7, "6", "2"), (16, 7, "6", "2"), (1, 7, "1", "1"),
+                                           (4, 2, "1", "4"), (12, 2, "1", "12"), (12, 3, "2", "6")):  # fmt: skip
+            with self.subTest(jobs=jobs, tasks=tasks):
+                self.assertEqual(
+                    self.sourced(
+                        'n=$(at_once_for "$(set_builds "$1" "$2")" "$1" "$2"); echo "$n $(set_jobs "$1" "$n")"',
+                        str(jobs),
+                        str(tasks),
+                    ),
+                    (0, f"{at_once} {each}\n", ""),
+                )
+
     def test_at_once_for(self) -> None:
         # Never more builds than jobs (each has one at least) or tasks.
         for wanted, jobs, tasks, want in (("1", 4, 7, "1"), ("3", 4, 7, "3"), ("7", 4, 7, "4"), ("7", 12, 7, "7"),

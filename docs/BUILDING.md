@@ -74,13 +74,14 @@ Steps, in order:
    `ArmVirtPkg/ArmVirtQemu.dsc` (`-a AARCH64`), each DEBUG, RELEASE and
    GUARDED, with QEMU v10.0.0's flags, the front-page PCDs, and the version
    string and date ([DESIGN.md](DESIGN.md) §4). They run `AXLFW_SET_BUILDS`
-   at a time (1 by default, so one after another), sharing `JOBS` between
-   them; the console says when each starts and how long it took. After a
-   failure no more builds start. Each build's log is its own,
-   `work/ws/build-<ARCH>-<FLAVOUR>.log`. The applications' logs are
-   `build-<ARCH>-<name>.log`, with `build-apps.log` naming the one that
-   failed. `--only <set>,...` builds only those sets and never packs (README).
-   It needs bash 5.1 or later.
+   at a time (by default `JOBS`/2, two jobs each, but no more than the
+   sets: one set gets every job; `AXLFW_SET_BUILDS=1` for one after
+   another), sharing `JOBS` between them; the console says when each
+   starts and how long it took. After a failure no more builds start.
+   Each build's log is its own, `work/ws/build-<ARCH>-<FLAVOUR>.log`. The
+   applications' logs are `build-<ARCH>-<name>.log`, with `build-apps.log`
+   naming the one that failed. `--only <set>,...` builds only those sets
+   and never packs (README). It needs bash 5.1 or later.
 4. **The source is unchanged**: `git status --porcelain --ignored` of the tree
    and its submodules must say the same before and after, or the build fails.
 5. **Assemble** (`lib/axlfw/release.py`): stage the images (AARCH64's padded to

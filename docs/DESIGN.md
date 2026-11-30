@@ -1758,8 +1758,8 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       reset), each mutated away, RED.
 
 47. **A faster build: `--only`, and a workspace per set** (asked by the
-    owner, 2026-11-30; the builder's branch `faster-build`). Concurrency is
-    built but off; whether to turn it on waits for measurement.
+    owner, 2026-11-30; the builder's branch `faster-build`). Concurrency was
+    built off, then turned on from measurement: two jobs a set (below).
     - *`build.sh build --only <set>[,<set>...]`*, a development build. It
       builds the named sets (`x64:DEBUG` ... `aarch64:GUARDED`, as
       `release.Image.name` spells them) and the guest applications for
@@ -1798,9 +1798,14 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       console says when each started and how long it took. After a
       failure nothing more starts; the running tasks are waited for, and
       each failure's log end is printed after all have stopped.
-      `set_builds`, the default, returns 1: sequential. Unit tests:
-      `test_run_sets`, `test_run_sets_failure`, `test_at_once_for`,
-      `test_arches_and_logs`; each goes RED with its guard mutated away.
+      `set_builds`, the default, returns JOBS/2 (two jobs a set, as
+      measured below; it returned 1 until measured), but no more than the
+      sets, so that one set, an `--only` build's, gets every job and the
+      applications follow it; one at least. Unit tests: `test_run_sets`,
+      `test_run_sets_failure`, `test_at_once_for`, `test_set_builds`,
+      `test_arches_and_logs`; each goes RED with its guard mutated away
+      (`test_set_builds`: no cap at the sets, no floor of one, JOBS/3, and
+      back to 1).
       It needs bash 5.1 (`wait -n -p`), checked at the start.
     - *Prior art.* QEMU 10.0.0's `roms/edk2-build.py` builds its
       configuration's sections one at a time (`build_list`, `build_one`),
@@ -1827,6 +1832,173 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       each module's `.efi`, `Shell.efi`, `OVMF_VARS.fd`, with IScsiDxe's
       known wobble and the `OVMF_CODE.fd` that holds it set apart.
       *CI* (4 vCPUs, `JOBS=4`) gains only as much as (3) beats (2).
+    - *ccache, and why every measured run disables it.* On the measuring
+      host `/usr/lib64/ccache` is first on PATH, so the build's `gcc` and
+      `aarch64-linux-gnu-gcc` both go through ccache 4.11.3. Its cache is
+      5 GiB and was full, with 3201 cleanups so far. Its key includes the
+      workspace's absolute paths (the AutoGen `-I` directories and DEBUG's
+      `-g`). So a build at a path built recently hits, and one at a new
+      path misses and evicts. A first attempt at (2), with ccache on,
+      counted about 10 misses a second and no hits (ccache's own
+      statistics, read 10 s apart; stopped after 3.5 minutes). (3), in the
+      same worktree at the same `sets/<arch>-<flavour>` paths, would have
+      hit (2)'s entries and measured ccache, not concurrency. So every
+      measured run sets `CCACHE_DISABLE=1`: cold compiles, as on CI's
+      runner, which has no ccache, and nothing written to the cache.
+      Control: with `CCACHE_DISABLE=1` a compile leaves ccache's miss
+      count unchanged, and without it a compile adds a miss. A first, warm
+      baseline (ccache on, otherwise as (1)) took 1167 s. Only BaseTools
+      hit: it built in 2 s there, against 25-29 s cold, and its compiles
+      have no workspace path in their key. The sets missed (the full cache
+      keeps only recent entries) and took 647 s, against 496 s cold, with
+      another project's tests overlapping (about 1.2 CPU). It is a
+      footnote, not a measurement. ccache's configuration is the host
+      owner's.
+    - *ccache for a development build* (`JOBS=4`, `--only x64:DEBUG`).
+      Measured first under a version of the default that gave the one set
+      only 2 jobs (the applications ran beside it; fixed, see the
+      decision below), ccache on, twice in the same worktree. The first
+      found the cache mostly filled by the stopped ccache-on attempt at
+      (2) (2356 hits, 306 misses; x64:DEBUG 132 s), the second all hits
+      (2662, no misses; x64:DEBUG 117 s, the whole run 249 s). In each,
+      115 hits were direct and the rest ran the preprocessor first:
+      ccache's default does not trust an include file modified just
+      before the compile, and AutoGen writes `AutoGen.h` just before.
+      The warm build's x64:DEBUG outputs are byte for byte the cold
+      ones'. At the fixed default (the set with all 4 jobs), a cold run
+      (`CCACHE_DISABLE=1`) took 96 s for x64:DEBUG and 278 s in all
+      (2026-11-30, load 0.71/1.33 at its start, 3.14/2.70 at its end).
+      *Not measured: ccache warm at the fixed default*; the host was not
+      quiet again within the 30 minutes allowed. So whether a warm cache
+      helps a development build is open. With most hits needing the
+      preprocessor, it gains less than it could; allowing those files
+      (`sloppiness = include_file_mtime,include_file_ctime`) is the host
+      owner's to try.
+    - *Measured* (2026-11-30; AlmaLinux 10 x86_64, 12 CPUs, gcc 14.4.1,
+      QEMU 10.0.0 with axl-sdk's patches 0001-0004). Full builds from
+      clean, as above, with `CCACHE_DISABLE=1`. "Builds" is the wall time
+      from the first set's start to the last build's end (log birth and
+      modification times); boots ran with `AXLFW_BOOT_JOBS=2`. Load is
+      the 1-minute/5-minute average. Each run started on a quiet host (no
+      CI runner, no compiler, no other project's gates, 1-minute load
+      under 2) and was checked every 4-5 minutes; no CI runner and no other
+      project's gates were seen at any check-in. Overlap: in (2) another
+      project's tests ran at times (about 1 CPU, traced to processes);
+      (1), (3) and (4a) were not traced to processes. From (4b)'s boots
+      on, the check-ins read un-niced user time (`/proc/stat` at 5 Hz): 2-13%
+      of one CPU outside the build in (4b) and (3b). (Earlier check-ins
+      counted all system time as outside the build, the build's own
+      included, so they bound nothing. No check-in's output was kept;
+      these figures are from the session's record.)
+
+      | Run | Build | Total | Builds | Static | Boots | Licences, pack | Load at start; at end |
+      |---|---|---|---|---|---|---|---|
+      | (1) | main (14438c1), `JOBS=4` | 1010 s | 517 s | 14 s | 333 s | 112 s | 1.53/2.90; 1.53/2.32 |
+      | (2) | branch, `JOBS=4`, 1 at a time | 1056 s | 563 s | 17 s | 332 s | 109 s | 1.49/2.29; 2.46/2.82 |
+      | (3) | branch, `JOBS=4`, 4 at a time (1 job each) | 976 s | 495 s | 14 s | 328 s | 106 s | 0.25/1.76; 1.10/1.61 |
+      | (3b) | branch, `JOBS=4`, 2 at a time (2 jobs each) | 892 s | 420 s | 14 s | 323 s | 105 s | 1.34/2.79; 1.16/1.98 |
+      | (4a) | branch, JOBS unset (12), 1 at a time | 953 s | 479 s | 13 s | 322 s | 103 s | 0.12/0.81; 1.13/2.11 |
+      | (4b) | branch, JOBS unset (12), 6 at a time (2 jobs each) | 715 s | 239 s | 14 s | 325 s | 105 s | 1.13/2.11; 1.34/2.79 |
+
+      Each set's own time, from its log's birth and modification times
+      ((3), (3b) and (4b) ran sets at once):
+
+      | Set | (1), 4 jobs | (2), 4 jobs | (3), 1 job | (3b), 2 jobs | (4a), 12 jobs | (4b), 2 jobs |
+      |---|---|---|---|---|---|---|
+      | x64:DEBUG | 89 s | 100 s | 299 s | 153 s | 80 s | 239 s |
+      | aarch64:DEBUG | 82 s | 91 s | 247 s | 127 s | 72 s | 207 s |
+      | x64:RELEASE | 86 s | 98 s | 272 s | 139 s | 76 s | 225 s |
+      | aarch64:RELEASE | 69 s | 75 s | 216 s | 116 s | 66 s | 194 s |
+      | x64:GUARDED | 91 s | 94 s | 279 s | 151 s | 86 s | 238 s |
+      | aarch64:GUARDED | 79 s | 81 s | 229 s | 126 s | 76 s | 207 s |
+      | applications | 21 s | 21 s | 28 s | 22 s | 18 s | 32 s |
+
+      Preparation (the source and BaseTools, about 30 s), the static
+      checks, the boots and the packing do not change with concurrency:
+      about 470-490 s, half of a sequential local build and two thirds of
+      (4b). A set gains little from more jobs: 12 jobs ((4a)) against 4
+      ((1), (2)) save 4-22%: AutoGen, GenFds and edk2's Python are largely
+      serial (in (4a) the build's user time came to 2-3 CPUs at the
+      check-ins). So sets at once gain where more jobs do not. (3)'s builds
+      ended in a tail: from 337 s after the run's start only the two
+      GUARDED sets ran, one job each (a build's `-n` is fixed when it
+      starts), and from 509 s x64:GUARDED alone, to 527 s. Each of (2)'s
+      six sets took 2-14% longer than (1)'s (the applications the same).
+      All six went the same way, and the largest gaps came first, before
+      the one overlap traced in (2). (4a) ran the same sequential path
+      with 12 jobs and was quicker than (1) at 4; no run repeated (1)'s
+      and (2)'s settings, so whether the new path costs a little
+      sequentially stays open. It no longer matters for the default.
+    - *The X64 outputs*, compared as §4.22 compares them (a sha256 of
+      each X64 module's `.efi` and the Shell, `OVMF_VARS.fd` and
+      `OVMF_CODE.fd`, for the three X64 sets; 444 files): (3), (3b), (4a)
+      and (4b) are each identical to (2), every file, IScsiDxe included.
+      That is five builds of the same path, with 1, 2, 4 and 12 AutoGen
+      workers, and the IScsiDxe race did not show. It is not shown gone,
+      and later comparisons still set it apart. The comparison's control:
+      the warm and the cold baseline differ in exactly the guarded
+      IScsiDxe and the `OVMF_CODE.fd` that holds it, §4.22's wobble.
+    - *Licences.* (2)'s manifest lists the same 11 top-level licences as
+      r4's, in the same order. Each of the six images' lists is the same
+      as r4's, and the `LICENSES` trees are byte for byte the same. The
+      other runs' releases passed their own licence check; only (2)'s
+      was compared with r4's.
+    - *A prediction, made before (3b), (4a) and (4b), and how it fared:*
+      `run_sets` modelled from (2) and (3). Each set's time at n jobs was
+      fitted as T(n) = T1 (a + (1 - a)/n), from its time at 1 job ((3))
+      and at 4 ((2)). Two points fix the two unknowns, so nothing checked
+      the shape, and by construction the model gave back (3)'s 495 s and
+      (2)'s 563 s. Predicted builds' wall time, against what was then
+      measured:
+
+      | Policy | `JOBS=4` predicted | measured | JOBS unset (12) predicted | measured |
+      |---|---|---|---|---|
+      | 1 at a time | 563 s | 563 s ((2)) | 338 s | 479 s ((4a)) |
+      | 2 at a time | 457 s | 420 s ((3b)) | 234 s | |
+      | 3 at a time | 552 s | | 192 s | |
+      | 4 at a time | 495 s | 495 s ((3)) | 206 s | |
+      | 4 at a time, longest set first | 489 s | | 206 s | |
+      | 6 at a time | (capped at 4 by `at_once_for`) | | 167 s | 239 s ((4b)) |
+
+      It ranked the measured policies right and the numbers at 12 jobs
+      wrong. The 1-job times carry four-way contention, which inflated
+      them and made the fit credit many jobs with far more than they
+      give. Starting the longest sets first, and giving a set that starts
+      late the jobs freed by finished ones, was considered and dropped
+      (2026-11-30). At the policies worth having, the model gave it at
+      most 6 s (none at 2 at a time), and freed jobs cannot reach a build
+      already running.
+    - *The decision* (2026-11-30, from the measured runs only, by the
+      rule drafted for this item at 03:34, before (3b), (4a) and (4b)
+      ran: beat the sequential builds at the same JOBS by more than the
+      46 s that (1) and (2) differed by, with the X64 outputs matching).
+      Two jobs a set beat every alternative measured: three at
+      `JOBS=4`, and one at a time at 12. At `JOBS=4`, 2 at a time (420 s)
+      beats 1 at a time by 143 s against (2) and 97 s against (1), the
+      quicker sequential run, and beats 4 at a time (495 s) by 75 s. (4
+      at a time beats (2) by 68 s but (1) by only 22 s.) At 12 jobs, 6 at
+      a time (239 s) beats 1 at a time (479 s) by 240 s. The totals: 892 s
+      against 1056 s at `JOBS=4`, and 715 s against 953 s at 12. So
+      `set_builds` returns JOBS/2, no more than the sets, one at least,
+      and `at_once_for` still caps it at the tasks and at JOBS. Other
+      JOBS are extrapolated: an odd JOBS, or one above 12, leaves jobs
+      unused, and 3 at a time or more jobs a set was not measured. A first
+      version capped only at the tasks, so a one-set `--only` build (two
+      tasks) ran its set with half the jobs, beside the applications; the
+      review found it, and the cap at the sets fixed it.
+    - *CI* (main's run 46348900388 of 2026-11-30, at 2d16eab, the r4
+      build; GitHub's standard Linux runner, 4 vCPUs by its
+      specification; `JOBS=4`). Its "Build, check and pack" step took
+      1596 s (about 27 minutes; the job about 32): preparation 55 s, the
+      six sets 1057 s (159-187 s each, about twice the local time), the
+      applications 38 s, the static checks 18 s, the boots 291 s,
+      licences and packing 138 s. Builds are two thirds of CI's step,
+      against half of a sequential local build. (The local boots take
+      longer: 14438c1 adds patch 0020's warm-reset boot checks, §4.46.)
+      CI sets `JOBS=4`, so, with `ci.yml` unchanged, it now builds 2 at
+      a time (decided by the builders, 2026-11-30, as part of the faster
+      build the owner asked for; the owner may revisit). Checking that
+      on CI, and whether a matrix is worth it, is §5.17.
 
 ## 5. Open decisions (the owner's)
 
@@ -2029,6 +2201,29 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       the upstream report drafted, not sent. The new field is additive, as
       RELEASE-FORMAT.md allows ("a field may be added"), as r4's
       `serial_wrap` and `rx_burst` were; the consumers are told with r5's notes.
+
+17. **CI's build: sets at once, or a matrix** (raised 2026-11-30, §4.47).
+    CI's step (46348900388) spent two thirds of its 27 minutes building
+    the six sets one at a time, on 4 vCPUs. Two ways to shorten it:
+    - *Sets at once*: the default, 2 at a time at CI's `JOBS=4`, needs
+      nothing changed in `ci.yml`, and is on. Locally it took 19-25% off
+      the builds ((3b) against (1) and (2)): about 3.5-4.5 minutes of
+      CI's builds, if it gains there what it gains locally. That is
+      unverified: locally `JOBS=4` ran with 8 CPUs idle for the serial
+      AutoGen, GenFds and Python, and CI's 4 vCPUs have none to spare.
+      The first CI run with the default will tell; `AXLFW_SET_BUILDS=1`
+      in `ci.yml` goes back if it is slower.
+    - *A matrix, one job per set*, upstream's shape for CI (§4.47). The
+      builds come down to one set's time (about 3 minutes) plus each
+      job's own setup: about 14 minutes off 27. But the checks that need
+      every set (`checks.check_patches`' `every_build`, the licence lists,
+      the packing) then need a final job that gathers six jobs' outputs
+      through artifacts. That is a new seam in a release's chain of
+      custody (§4.45: CI alone publishes).
+    Open: the matrix only, and the check of the first CI run with the
+    default (its "Build, check and pack" against 46348900388's 1596 s).
+    *Recommendation:* make that check; build the matrix only if CI's run
+    time becomes a problem.
 
 ## 6. Assumptions
 

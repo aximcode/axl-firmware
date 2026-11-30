@@ -311,9 +311,15 @@ only_sets() {
 }
 
 # set_builds <jobs> <tasks>: how many of tasks builds run at a time when
-# AXLFW_SET_BUILDS is unset (DESIGN §4.47).
+# AXLFW_SET_BUILDS is unset: two jobs a build, so jobs/2, but no more than
+# the sets (tasks less the applications, so one set gets every job), and one
+# at least. Best of three at JOBS=4 (2 at a time), and faster than one at a
+# time on 12 CPUs (6 at a time); elsewhere extrapolated (DESIGN §4.47).
 set_builds() {
-    echo 1
+    local n=$(($1 / 2))
+    ((n <= $2 - 1)) || n=$(($2 - 1))
+    ((n >= 1)) || n=1
+    echo "$n"
 }
 
 # set_jobs <jobs> <at_once>: the jobs each of at_once builds at a time is
