@@ -6,6 +6,25 @@ property, and published as one GitHub release per tag. Consumed by axlvmpool,
 axl-sdk, SoftBMC, AGT and a downstream diagnostics project. Moved here from
 axlvmpool (its commit `4ad98ed`, DESIGN §11 items 101 and 102).
 
+## Maintainers
+
+Maintained from axl-sdk working sessions (owner's decision, 2026-12-04), or
+from a session the owner starts in this repository or in a consumer's;
+axlvmpool sessions no longer maintain it. The maintainer also bumps
+axlvmpool's built-in firmware pin (`pinned_tag!` in
+`crates/axlvmpool-launch`, following that repository's own instructions) when a
+release here is published.
+
+- **Few, long-lived releases.** Before tagging, sweep the docs and backlogs of
+  every consumer (axl-sdk, SoftBMC, AGT, axlvmpool, the downstream project) and
+  this repository's own for every documented firmware bug, limitation,
+  workaround and wish, including those the owner chose to leave documented.
+  Show the owner that inventory; tag only after the owner has chosen. Asking
+  sessions "any requests?" is not a sweep: at r3 four answered "none" while
+  known items were missed.
+- Before any report upstream (`docs/UPSTREAM-REPORTS.md`), check for an
+  existing submission or fix.
+
 ## Design doc (MANDATORY)
 
 - `docs/DESIGN.md` is the spec and the decision record. Read the relevant
