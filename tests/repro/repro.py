@@ -1,13 +1,14 @@
 """Reproducers of r3's patches 0011 (VirtioFsDxe), 0012 (LocalApic EOI)
-and 0013 (TcpDxe), and r4's 0018 (MnpDxe), run by hand against any image
-(DESIGN §4.30-4.32, §4.43).
+and 0013 (TcpDxe), and r4's 0018 (MnpDxe), and the text modes behind patch
+0021 (the ErrOut knob), run by hand against any image (DESIGN §4.30-4.32,
+§4.43, §4.48).
 vfs and tcp are the release's own boot checks (lib/axlfw/netfs.py,
 DESIGN §4.38), run here on one image with the evidence of a failure.
 
-    python3 -I tests/repro/repro.py <vfs|tcp|idle|burst> <x64|aarch64> <code.fd> <vars.fd>
+    python3 -I tests/repro/repro.py <vfs|tcp|idle|burst|modes> <x64|aarch64> <code.fd> <vars.fd>
         --shell Shell_<ARCH>.efi --apps <dir from build-apps.sh> --out <dir>
         [--qemu-dir DIR] [--virtiofsd PATH] [--cpu MODEL] [--no-server] [--seconds N]
-        [--rounds N]
+        [--rounds N] [--knob VALUE]
 
 Each boots the image on the boot checks' QEMU command line
 (lib/axlfw/boot.py) with the Shell on a FAT boot disk, and prints one
@@ -31,6 +32,11 @@ verdict line:
   Without patch 0018 the guest takes one frame per 10 ms tick.
 - idle: KVM's exit counters (HMP `info stats vcpu`) over --seconds of an
   idle Shell, per second; patch 0012 lowers them.
+- modes: std-VGA and the serial port, with the fw_cfg knob
+  boot.ERR_OUT_KNOB set to --knob (not given without it); ConModes.efi
+  prints ConOut's and StdErr's text modes, and the boot's ErrOut,
+  ErrOutDev and ConOut instances are printed (boot.err_out_consoles), then
+  ConModes runs again after `mode 80 25`. A measurement, with no verdict.
 
 On a failure, QEMU's registers, 40 samples of the PC and (X64) the frame
 chain go to <out>/<name>.*; the X64 debug log (debugcon) or AARCH64's
@@ -159,10 +165,32 @@ def run_burst(g: boot.Guest, name: str, port: int, udp_port: int, rounds: int) -
     return 0 if verdict == "GREEN" else 1
 
 
+CON_MODES_APP = "ConModes.efi"
+_CON_MODES = re.compile(r"conmodes: StdErr [^\n]*\n")
+
+
+def run_modes(g: boot.Guest, name: str) -> int:
+    """ConOut's and StdErr's text modes, and the consoles; then again after
+    `mode 80 25`. 0 unless the Shell fails."""
+    for var, paths in boot.err_out_consoles(g).items():
+        say(f"{name}: {var}: {' | '.join(paths)}")
+    for when in ("at the prompt", "after `mode 80 25`"):
+        if when != "at the prompt":
+            g.command("mode 80 25")
+        g.send(f"fs0:\\{CON_MODES_APP}\r")
+        start = g.mark
+        g.expect(_CON_MODES, f"{CON_MODES_APP}'s StdErr line")
+        for line in g.output(start, g.mark).splitlines():
+            if line.startswith("conmodes: "):
+                say(f"{name}: {when}: {line[len('conmodes: '):]}")
+        g.expect(boot.PROMPT, f"prompt after {CON_MODES_APP}")
+    return 0
+
+
 def main() -> int:
     """Parse the arguments, boot, run the mode."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=("vfs", "tcp", "idle", "burst"))
+    ap.add_argument("mode", choices=("vfs", "tcp", "idle", "burst", "modes"))
     ap.add_argument("arch", choices=("x64", "aarch64"))
     ap.add_argument("code", type=Path)
     ap.add_argument("vars", type=Path)
@@ -176,6 +204,7 @@ def main() -> int:
     ap.add_argument("--no-server", action="store_true")
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--knob", help=f"modes: {boot.ERR_OUT_KNOB}'s value (not given without it)")
     a = ap.parse_args()
     mode: str = a.mode
     arch: str = a.arch
@@ -186,7 +215,7 @@ def main() -> int:
     s = boot.ImageSet(arch, "DEBUG", a.code, a.vars, a.shell, "edk2-stable202611")
     with tempfile.TemporaryDirectory(dir=out) as tmp, tempfile.TemporaryDirectory(prefix="axlfw-r-") as socks:
         t = Path(tmp)
-        esp, vars_copy = netfs.esp_with(s, t, [apps / netfs.TCP_APP])
+        esp, vars_copy = netfs.esp_with(s, t, [apps / netfs.TCP_APP, *([apps / CON_MODES_APP] if mode == "modes" else [])])
         fsd: subprocess.Popen[bytes] | None = None
         port = netfs.free_port()
         udp_port = netfs.free_udp_port()
@@ -207,6 +236,9 @@ def main() -> int:
             argv = netfs.vfs_argv(a.qemu_dir, s, vars_copy, esp, sock)
         elif mode in ("tcp", "burst"):
             argv = netfs.tcp_argv(a.qemu_dir, s, vars_copy, esp, port, a.cpu, udp_port)
+        elif mode == "modes":
+            knob: str | None = a.knob
+            argv = boot.err_out_argv(boot.qemu_argv(a.qemu_dir, s, vars_copy, esp, a.cpu), knob)
         else:
             argv = boot.qemu_argv(a.qemu_dir, s, vars_copy, esp, a.cpu)
         if arch == "x64":
@@ -223,6 +255,8 @@ def main() -> int:
                 rc = run_tcp(g, name, port, not a.no_server)
             elif mode == "burst":
                 rc = run_burst(g, name, port, udp_port, a.rounds)
+            elif mode == "modes":
+                rc = run_modes(g, name)
             else:
                 rc = run_idle(g, name, a.seconds)
         except boot.BootError as err:

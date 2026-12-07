@@ -10,6 +10,9 @@ Two kinds:
 - **Patches this repository carries** (0015-0019, and 0020, in
   r5): the report and the patch
   are ready; the patch is `patches/<name>` less its axl-firmware trailer.
+- Not here: 0021 (the ErrOut knob, an r6 candidate, DESIGN §4.48) is a
+  setting in this repository's own fw_cfg namespace, not a defect fix, and
+  upstream's default is the behaviour it keeps; no report is drafted.
 - **Defects left alone** (DESIGN §4.40: real firmware has them too, so
   consumers keep their workarounds): reports only. Their descriptions come
   from axl-sdk's census for r3 (its file and line references are axl-sdk's)

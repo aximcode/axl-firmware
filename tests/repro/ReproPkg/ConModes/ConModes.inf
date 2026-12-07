@@ -1,0 +1,20 @@
+[Defines]
+  INF_VERSION    = 1.29
+  BASE_NAME      = ConModes
+  FILE_GUID      = 3c8e5b21-7a4d-4f90-b1e6-52d07c9a8f34
+  MODULE_TYPE    = UEFI_APPLICATION
+  ENTRY_POINT    = ConModesMain
+
+[Sources]
+  ConModes.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  UefiBootServicesTableLib
+
+[Protocols]
+  gEfiSimpleTextOutProtocolGuid

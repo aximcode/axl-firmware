@@ -1,0 +1,74 @@
+Subject: [PATCH] OvmfPkg/PlatformBootManagerLib: an fw_cfg knob keeps the PCI display out of ErrOut
+
+Since 2485aee40c ("register pci display for both ConOut and ErrOut"),
+PreparePciDisplayDevicePath() adds the display to ErrOut as well as
+ConOut on every boot, because ConSplitter gives StdErr other text modes
+than ConOut when the two share some devices but not all. A guest that
+writes errors to StdErr then puts them on the screen too, and a serial-only
+ErrOut written by the guest does not survive the next boot.
+
+That stays the default. QEMU's fw_cfg file "opt/com.aximcode/ErrOutDisplay",
+read with QemuFwCfgParseBool() as "opt/org.tianocore/FirmwareSetupSupport"
+and "EFIShellSupport" are, now opts out: when it says false ("n", "no",
+"false", "0", "disable", "disabled", any case) the display is added to
+ConOut only and removed from ErrOut, so StdErr is the serial console
+alone. It is removed, not only left out, so a variable store written by
+a boot with the default follows the setting too. Absent or unparsable,
+the default stands.
+
+    -fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n
+
+axl-firmware's patch against edk2-stable202611, applied after
+0020-warm-reset-cf9.patch to a copy of the packages it touches.
+
+---
+diff --git a/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c b/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c
+index f294ab9..f7ec7be 100644
+--- a/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c
++++ b/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c
+@@ -752,7 +752,8 @@ GetGopDevicePath (
+ }
+ 
+ /**
+-  Add PCI display to ConOut.
++  Add PCI display to ConOut, and to ErrOut unless QEMU's fw_cfg file
++  "opt/com.aximcode/ErrOutDisplay" says false: then remove it from ErrOut.
+ 
+   @param[in] DeviceHandle  Handle of the PCI display device.
+ 
+@@ -769,6 +770,8 @@ PreparePciDisplayDevicePath (
+   EFI_STATUS                Status;
+   EFI_DEVICE_PATH_PROTOCOL  *DevicePath;
+   EFI_DEVICE_PATH_PROTOCOL  *GopDevicePath;
++  RETURN_STATUS             KnobStatus;
++  BOOLEAN                   ErrOutDisplay;
+ 
+   DevicePath    = NULL;
+   GopDevicePath = NULL;
+@@ -785,7 +788,25 @@ PreparePciDisplayDevicePath (
+   DevicePath = GopDevicePath;
+ 
+   EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
+-  EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
++
++  //
++  // The display is in ErrOut as well as ConOut by default: ConSplitter gives
++  // StdErr other text modes than ConOut when the two share some devices but
++  // not all. "-fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n" keeps
++  // StdErr on the serial console alone, for a guest that must keep its
++  // errors off the screen. The display is then removed from ErrOut, not only
++  // left out, so a variable store a default boot wrote follows the setting.
++  //
++  KnobStatus = QemuFwCfgParseBool ("opt/com.aximcode/ErrOutDisplay", &ErrOutDisplay);
++  if (RETURN_ERROR (KnobStatus)) {
++    ErrOutDisplay = TRUE;
++  }
++
++  if (ErrOutDisplay) {
++    EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
++  } else {
++    EfiBootManagerUpdateConsoleVariable (ErrOut, NULL, DevicePath);
++  }
+ 
+   return EFI_SUCCESS;
+ }

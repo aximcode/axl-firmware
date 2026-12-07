@@ -338,6 +338,7 @@ REQUIRED_PATCHES = (
     "0018-mnp-rx-budget.patch",
     "0019-virtio-tablet-syn.patch",
     "0020-warm-reset-cf9.patch",
+    "0021-err-out-display-knob.patch",
 )
 # The files a compiler reads: these must be compiled from the patched copy.
 _COMPILED = (".c", ".h", ".S", ".nasm", ".asm")

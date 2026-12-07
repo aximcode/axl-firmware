@@ -181,6 +181,20 @@ copied by hand (`--from <path> --sha256 <hex>`) where there is no network.
   so without the i8042 it hangs: a vCPU at 100%, no reset, no QMP event.
   Cold resets (`reset`) and the watchdog work. With r4 and `i8042=off`,
   reset cold (found by axlvmpool's R1 spike, 2026-11-30).
+- **Errors off the screen, X64 (from r6, patch 0021): pass
+  `-fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n`.** OVMF adds a PCI
+  display to ErrOut as well as ConOut on every boot (edk2 `2485aee40c`, in
+  202611), so whatever a guest writes to StdErr reaches the screen, and an
+  ErrOut the guest writes without the display is rewritten at the next boot.
+  With the knob false (`n`, `no`, `false`, `0`, `disable`, `disabled`, any
+  case; QemuFwCfgParseBool's spellings) the display goes to ConOut only and
+  is removed from ErrOut, even from a vars file a default boot wrote: StdErr
+  is the serial port alone. Absent, true, or a value it cannot parse, the
+  default stands. The cost upstream gave for the default: ConSplitter then
+  gives StdErr the serial port's modes, which can differ from ConOut's
+  (DESIGN §4.48 has the modes measured). AARCH64 (ArmVirtQemu's
+  PlatformBootManagerLibLight) also puts the display in ErrOut and has no
+  such knob.
 - **The serial console's terminal type, per arch.** Both arches' serial
   consoles are VT-UTF8 from r3 (AARCH64 was VT100): DEL (0x7f) is Backspace,
   and box drawing and characters beyond ASCII go out as UTF-8. A vars file

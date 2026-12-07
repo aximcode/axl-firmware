@@ -2,7 +2,8 @@
 # build-apps.sh <x64|aarch64> <out-dir>
 #
 # Build the reproducers of patches 0011 and 0013 (ReproPkg: VfsRace.efi
-# and TcpHold.efi) for one arch into <out-dir>, out of tree, with the
+# and TcpHold.efi), and ConModes.efi (patch 0021's mode measurement), for
+# one arch into <out-dir>, out of tree, with the
 # BaseTools of the last `build.sh build` (work/ws/BaseTools) and the
 # pinned edk2 source in the cache. X64 is built for baseline x86-64, as
 # the firmware is (pin_x64_march). See repro.py and DESIGN §4.30-4.32.
@@ -51,5 +52,7 @@ nice -n 10 build -t GCC -b DEBUG -p ReproPkg/ReproPkg.dsc -a "$arch" -n "${JOBS:
     tail -30 "$ws/build.log" >&2
     exit 1
 }
-cp "$ws/Build/Repro/DEBUG_GCC/$arch/VfsRace.efi" "$ws/Build/Repro/DEBUG_GCC/$arch/TcpHold.efi" "$out/"
-echo "$out: VfsRace.efi TcpHold.efi ($arch)"
+for app in VfsRace TcpHold ConModes; do
+    cp "$ws/Build/Repro/DEBUG_GCC/$arch/$app.efi" "$out/"
+done
+echo "$out: VfsRace.efi TcpHold.efi ConModes.efi ($arch)"

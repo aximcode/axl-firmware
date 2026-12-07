@@ -284,6 +284,7 @@ class PatchCheckTests(unittest.TestCase):
                 "0018-mnp-rx-budget.patch",
                 "0019-virtio-tablet-syn.patch",
                 "0020-warm-reset-cf9.patch",
+                "0021-err-out-display-knob.patch",
             ),
         )
 
@@ -1733,6 +1734,208 @@ class WarmResetTests(unittest.TestCase):
     def test_boot_name(self) -> None:
         self.assertEqual(boot.warm_reset_name("q35,i8042=off"), "warm-reset-q35-i8042-off")
         self.assertEqual(boot.warm_reset_name("pc"), "warm-reset-pc")
+
+
+# --- r6 candidate: the display kept out of ErrOut on request (patch 0021) ---
+# ErrOut as the Shell's `dmpstore ErrOut` printed it on r5's X64 DEBUG image
+# with `-device VGA,edid=off` (q35): the display, then the serial port.
+_ERR_OUT_R5 = (
+    "Variable NV+RT+BS 'EFIGlobalVariable:ErrOut' DataSize = 0x67\n"
+    "  00000000: 02 01 0C 00 D0 41 03 0A-00 00 00 00 01 01 06 00  *.....A..........*\n"
+    "  00000010: 00 02 02 03 08 00 00 01-01 80 7F 01 04 00 02 01  *................*\n"
+    "  00000020: 0C 00 D0 41 03 0A 00 00-00 00 01 01 06 00 00 1F  *...A............*\n"
+    "  00000030: 02 01 0C 00 D0 41 01 05-00 00 00 00 03 0E 13 00  *.....A..........*\n"
+    "  00000040: 00 00 00 00 00 C2 01 00-00 00 00 00 08 01 01 03  *................*\n"
+    "  00000050: 0A 14 00 D6 A0 15 AD EC-8B CF 4A A0 73 D0 1D E7  *..........J.s...*\n"
+    "  00000060: 7E 2D 88 7F FF 04 00                             *~-.....*\n"
+)
+_DISPLAY = "PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100)"
+_SERIAL = "PciRoot(0x0)/Pci(0x1F,0x0)/Acpi(PNP0501,0x0)/Uart(115200,8,N,1)/VenUtf8()"
+# `dh -p StdErr` on r5's X64 DEBUG image, std-VGA and serial: the handles
+# carrying EFI_STANDARD_ERROR_DEVICE_GUID, which ConSplitter's StdErr binds.
+_DH_DISPLAY = "BA: StdErr ConsoleOut SimpleTextOut GraphicsOutput(GraphicsOutput) DevicePath(..0x2,0x0)/AcpiAdr(0x80010100))"
+_DH_SERIAL = "C2: StdErr ConsoleOut ConsoleIn DevicePath(..Uart(115200,8,N,1)/VenUtf8()) SimpleTextOut SimpleTextInEx SimpleTextIn"
+_DH_STD_ERR_R5 = f"Handle dump by protocol 'StdErr'\n{_DH_DISPLAY} \n{_DH_SERIAL} \n"
+_DISPLAY_BYTES = bytes.fromhex("02010c00d041030a00000000" "010106000002" "0203080000010180")
+_SERIAL_BYTES = bytes.fromhex(
+    "02010c00d041030a00000000" "01010600001f" "02010c00d041010500000000"
+    "030e1300" "00000000" "00c2010000000000" "080101"
+    "030a1400" "d6a015adec8bcf4aa073d01de77e2d88"
+)  # fmt: skip
+_END_INSTANCE = bytes.fromhex("7f010400")
+_END = bytes.fromhex("7fff0400")
+
+
+def _dmpstore(name: str, data: bytes) -> str:
+    """`dmpstore <name>` as the Shell prints it, for data."""
+    lines = [f"Variable NV+RT+BS 'EFIGlobalVariable:{name}' DataSize = 0x{len(data):02X}"]
+    for at in range(0, len(data), 16):
+        row = data[at : at + 16]
+        cells = " ".join(f"{b:02X}" for b in row)
+        if len(row) > 8:
+            cells = cells[:23] + "-" + cells[24:]
+        text = "".join(chr(b) if 0x20 <= b < 0x7F else "." for b in row)
+        lines.append(f"  {at:08X}: {cells:<47}  *{text}*")
+    return "\n".join(lines) + "\n"
+
+
+def _paths(*instances: bytes) -> bytes:
+    """A multi-instance device path of instances."""
+    return _END_INSTANCE.join(instances) + _END
+
+
+class ErrOutTests(unittest.TestCase):
+    """The display is in ErrOut by default and out of it with the knob false
+    (patch 0021)."""
+
+    def test_knob(self) -> None:
+        self.assertEqual(boot.ERR_OUT_KNOB, "opt/com.aximcode/ErrOutDisplay")
+        self.assertEqual(
+            boot.ERR_OUT_BOOTS,
+            (("n", "n", False), ("absent", None, True), ("y", "y", True), ("n-after-y", "n", False)),
+        )
+
+    def test_argv(self) -> None:
+        argv = ["qemu", "-machine", "q35"]
+        self.assertEqual(
+            boot.err_out_argv(argv, "n"),
+            ["qemu", "-machine", "q35", "-device", "VGA,edid=off",
+             "-fw_cfg", "name=opt/com.aximcode/ErrOutDisplay,string=n"],
+        )  # fmt: skip
+        self.assertEqual(boot.err_out_argv(argv, None), ["qemu", "-machine", "q35", "-device", "VGA,edid=off"])
+        self.assertEqual(argv, ["qemu", "-machine", "q35"])
+
+    def test_r5_dump(self) -> None:
+        self.assertEqual(boot.device_paths(bytes.fromhex(boot.hex_bytes(_ERR_OUT_R5))), [_DISPLAY, _SERIAL])
+
+    def test_stand_in_dump(self) -> None:
+        self.assertEqual(_dmpstore("ErrOut", _paths(_DISPLAY_BYTES, _SERIAL_BYTES)), _ERR_OUT_R5)
+
+    def test_unknown_node(self) -> None:
+        node = bytes.fromhex("04030800abcdef01")
+        self.assertEqual(boot.device_paths(node + _END), ["Path(0x4,0x3,abcdef01)"])
+
+    def test_malformed(self) -> None:
+        for data, why in (
+            (b"", "no end node"),
+            (_DISPLAY_BYTES, "no end node"),
+            (bytes.fromhex("01010300") + _END, "a node of 3 bytes at offset 0"),
+            (bytes.fromhex("0101ff00") + _END, "a node of 255 bytes at offset 0, past the end (8 bytes)"),
+            (_END + _END, "4 bytes after the end node"),
+        ):
+            with self.subTest(why=why), self.assertRaises(boot.BootError) as err:
+                boot.device_paths(data)
+            self.assertEqual(str(err.exception), f"not a device path: {why}")
+
+    def consoles(self, err_out: bytes, std_err: list[str], con_out: list[str] | None = None) -> dict[str, list[str]]:
+        return {
+            "ErrOut": boot.device_paths(err_out),
+            "StdErr": std_err,
+            "ConsoleOut": con_out if con_out is not None else [_DH_DISPLAY, _DH_SERIAL],
+        }
+
+    def test_good(self) -> None:
+        both = _paths(_DISPLAY_BYTES, _SERIAL_BYTES)
+        serial = _paths(_SERIAL_BYTES)
+        self.assertIsNone(boot.err_out_problem(self.consoles(serial, [_DH_SERIAL]), False))
+        self.assertIsNone(boot.err_out_problem(self.consoles(both, [_DH_DISPLAY, _DH_SERIAL]), True))
+
+    def test_refused(self) -> None:
+        both = _paths(_DISPLAY_BYTES, _SERIAL_BYTES)
+        serial = _paths(_SERIAL_BYTES)
+        display = _paths(_DISPLAY_BYTES)
+        dh_both = [_DH_DISPLAY, _DH_SERIAL]
+        cases = (
+            (self.consoles(both, dh_both), False, f"ErrOut holds the display ({_DISPLAY})"),
+            (self.consoles(serial, dh_both), False, f"StdErr (`dh -p StdErr`) holds the display ({_DH_DISPLAY})"),
+            (self.consoles(serial, [_DH_SERIAL]), True, "ErrOut holds no display; the default puts it there"),
+            (self.consoles(both, [_DH_SERIAL]), True, "StdErr (`dh -p StdErr`) holds no display"),
+            (self.consoles(display, [_DH_DISPLAY]), True, "ErrOut holds no serial port"),
+            (self.consoles(both, [_DH_DISPLAY]), True, "StdErr (`dh -p StdErr`) holds no serial port"),
+            (
+                self.consoles(serial, [_DH_SERIAL], [_DH_SERIAL]),
+                False,
+                "ConsoleOut (`dh -p ConsoleOut`) holds no display: the boot had none to test",
+            ),
+            (
+                self.consoles(serial, [_DH_SERIAL], [_DH_DISPLAY]),
+                False,
+                "ConsoleOut (`dh -p ConsoleOut`) holds no serial port: the boot had none to test",
+            ),
+        )
+        for consoles, display_expected, want in cases:
+            with self.subTest(want=want):
+                self.assertEqual(boot.err_out_problem(consoles, display_expected), want)
+
+    def test_handles(self) -> None:
+        self.assertEqual(boot.dh_handles(_DH_STD_ERR_R5), [_DH_DISPLAY, _DH_SERIAL])
+        self.assertEqual(boot.dh_handles("Protocol Name 'ConOut' could not be identified.\n"), [])
+
+
+# A stand-in Shell answering `dmpstore <name>` and `dh -p <protocol>` from
+# its argument, a JSON object of command to output; any other line gives
+# the prompt back.
+_FAKE_DMPSTORE_SHELL = r"""
+import json, os, sys
+answers = json.loads(sys.argv[1])
+def out(s):
+    os.write(1, s.encode())
+out("UEFI Interactive Shell v2.2\r\nShell> ")
+line = b""
+while (c := os.read(0, 1)):
+    if c == b"\r":
+        out("\r\n")
+        cmd = line.decode()
+        if cmd in answers:
+            out(answers[cmd].replace("\n", "\r\n"))
+        elif cmd.startswith("dmpstore "):
+            out("dmpstore: No matching variables found.\r\n")
+        elif cmd.startswith("dh -p "):
+            out(f"Handle dump by protocol '{cmd[6:]}'\r\n")
+        out("Shell> ")
+        line = b""
+    else:
+        out(c.decode())
+        line += c
+"""
+
+
+class ErrOutGuestTests(unittest.TestCase):
+    """err_out_consoles reads ErrOut, and StdErr's and ConsoleOut's handles,
+    from the Shell."""
+
+    def guest(self, t: str, answers: dict[str, str]) -> boot.Guest:
+        argv = [sys.executable, "-c", _FAKE_DMPSTORE_SHELL, json.dumps(answers)]
+        g = boot.Guest(argv, Path(t), Path(t), "fake", 5)
+        self.addCleanup(g.close)
+        g.prompt()
+        return g
+
+    def test_reads(self) -> None:
+        serial = _dmpstore("ErrOut", _paths(_SERIAL_BYTES))
+        std_err = f"Handle dump by protocol 'StdErr'\n{_DH_SERIAL} \n"
+        with tempfile.TemporaryDirectory() as t:
+            g = self.guest(
+                t, {"dmpstore ErrOut": serial, "dh -p StdErr": std_err, "dh -p ConsoleOut": _DH_STD_ERR_R5}
+            )
+            self.assertEqual(
+                boot.err_out_consoles(g),
+                {"ErrOut": [_SERIAL], "StdErr": [_DH_SERIAL], "ConsoleOut": [_DH_DISPLAY, _DH_SERIAL]},
+            )
+
+    def test_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            g = self.guest(t, {"dh -p StdErr": _DH_STD_ERR_R5})
+            with self.assertRaises(boot.BootError) as err:
+                boot.err_out_consoles(g)
+            self.assertEqual(str(err.exception), "fake: `dmpstore ErrOut` printed no variable")
+
+    def test_no_handles(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            g = self.guest(t, {"dmpstore ErrOut": _ERR_OUT_R5})
+            with self.assertRaises(boot.BootError) as err:
+                boot.err_out_consoles(g)
+            self.assertEqual(str(err.exception), "fake: `dh -p StdErr` listed no handle")
 
 
 class BootChecksTests(unittest.TestCase):

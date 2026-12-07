@@ -27,3 +27,4 @@
 [Components]
   ReproPkg/VfsRace/VfsRace.inf
   ReproPkg/TcpHold/TcpHold.inf
+  ReproPkg/ConModes/ConModes.inf

@@ -2,8 +2,9 @@
 over the serial console.
 
 Per arch and flavour, seven boots, one more per machine of its arch's
-WARM_RESET_MACHINES, and on AARCH64 one per CPU model, each from a FAT
-disk whose removable path holds the release's own Shell:
+WARM_RESET_MACHINES, on X64 one per ERR_OUT_BOOTS, and on AARCH64 one per
+CPU model, each from a FAT disk whose removable path holds the release's
+own Shell:
 
 - serial only: the Shell's `mode` list; a variable written (`setvar -nv`),
   a reset (`reset`: a cold one, despite the fact's name
@@ -30,6 +31,10 @@ disk whose removable path holds the release's own Shell:
 - per machine (X64 q35 and pc, each with and without the i8042; AARCH64
   virt): `reset -w`, which must restart the firmware into a new Shell
   (patch 0020).
+- X64, std-VGA and serial, the fw_cfg knob ERR_OUT_KNOB false, absent,
+  true, then false again, on one vars file: ErrOut (`dmpstore`) and StdErr's
+  devices (`dh -p StdErr`) must hold the display exactly when the knob is
+  not false, and the serial port always (patch 0021).
 
 X64 runs under KVM when /dev/kvm is usable, else TCG; AARCH64 under TCG.
 """
@@ -116,6 +121,33 @@ _NET = ["-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0,romfile=",
 # with the i8042 are the controls (the first choice, as before); AARCH64's
 # PSCI reset is checked alike.
 WARM_RESET_MACHINES = {"x64": ("q35,i8042=off", "pc,i8042=off", "q35", "pc"), "aarch64": ("virt",)}
+# The QEMU fw_cfg boolean that keeps X64's PCI display out of ErrOut (patch
+# 0021). OVMF adds the display to ConOut and to ErrOut on every boot (edk2
+# 2485aee40c, at the tag); with the knob false it is added to ConOut only,
+# and removed from ErrOut, so StdErr is the serial port alone.
+ERR_OUT_KNOB = "opt/com.aximcode/ErrOutDisplay"
+# The ErrOut boots, in order, all on one vars copy, each with std-VGA and
+# the serial port: its name, the knob's value (None: not given) and whether
+# the display must then be in ErrOut. The knob false on a new vars file
+# first; then the default (absent) and true, which put the display back:
+# the controls; then false again, on a vars file that holds the display.
+ERR_OUT_BOOTS: tuple[tuple[str, str | None, bool], ...] = (
+    ("n", "n", False),
+    ("absent", None, True),
+    ("y", "y", True),
+    ("n-after-y", "n", False),
+)
+# What the ErrOut boots read: the ErrOut variable (`dmpstore`), and the
+# handles ConSplitter's StdErr and ConOut bind (`dh -p`: those ConPlatformDxe
+# gave EFI_STANDARD_ERROR_DEVICE_GUID or EFI_CONSOLE_OUT_DEVICE_GUID because
+# ErrOut or ConOut named them). Not ErrOutDev: ConPlatformDxe appends every
+# text output device to it, whatever ErrOut says. ConsoleOut must hold the
+# display and the serial port, or the boot had nothing to test.
+ERR_OUT_PROTOCOLS = ("StdErr", "ConsoleOut")
+# Device path text for the terminal types' vendor GUIDs edk2 names.
+_VENDOR_TEXT = {"AD15A0D6-8BEC-4ACF-A073-D01DE77E2D88": "VenUtf8()"}
+_PARITY = "DNEOMS"
+_STOP_BITS = ("D", "1", "1.5", "2")
 # The Shell's banner: printed once per start of the Shell, so after
 # `reset -w` it shows the firmware started again.
 _SHELL_BANNER = re.compile(r"UEFI Interactive Shell v")
@@ -762,6 +794,138 @@ def warm_reset(g: Guest, bound: float | None = None) -> float:
     return took
 
 
+def _guid(raw: bytes) -> str:
+    """An EFI_GUID's bytes as text, upper case."""
+    a, b, c = int.from_bytes(raw[0:4], "little"), int.from_bytes(raw[4:6], "little"), int.from_bytes(raw[6:8], "little")
+    return f"{a:08X}-{b:04X}-{c:04X}-{raw[8:10].hex().upper()}-{raw[10:16].hex().upper()}"
+
+
+def _node_text(kind: int, sub: int, data: bytes) -> str:
+    """One device path node as edk2's text names it, for the nodes a console
+    path holds; any other node as Path(type,subtype,data)."""
+    u32 = [int.from_bytes(data[i : i + 4], "little") for i in range(0, len(data) - 3, 4)]
+    if (kind, sub) == (1, 1) and len(data) == 2:
+        return f"Pci({data[1]:#X},{data[0]:#X})".replace("0X", "0x")
+    if (kind, sub) == (2, 1) and len(data) == 8:
+        hid, uid = u32
+        if hid == 0x0A0341D0:
+            return f"PciRoot({uid:#x})"
+        if hid & 0xFFFF == 0x41D0:
+            return f"Acpi(PNP{hid >> 16:04X},{uid:#x})"
+    if (kind, sub) == (2, 3) and data and len(data) % 4 == 0:
+        return "AcpiAdr(" + ",".join(f"{a:#X}".replace("0X", "0x") for a in u32) + ")"
+    if (kind, sub) == (3, 14) and len(data) == 15:
+        baud = int.from_bytes(data[4:12], "little")
+        bits, parity, stop = data[12], data[13], data[14]
+        if parity < len(_PARITY) and stop < len(_STOP_BITS):
+            return f"Uart({baud},{bits},{_PARITY[parity]},{_STOP_BITS[stop]})"
+    if (kind, sub) == (3, 10) and len(data) == 16:
+        guid = _guid(data)
+        return _VENDOR_TEXT.get(guid, f"VenMsg({guid})")
+    return f"Path({kind:#x},{sub:#x},{data.hex()})"
+
+
+def device_paths(data: bytes) -> list[str]:
+    """A multi-instance device path (a console variable's value), one text
+    per instance. BootError if data is not one: a node shorter than its
+    header or running past the end, no end node, or bytes after it."""
+    instances: list[str] = []
+    nodes: list[str] = []
+    at = 0
+    while True:
+        if at + 4 > len(data):
+            msg = "not a device path: no end node"
+            raise BootError(msg)
+        kind, sub, size = data[at], data[at + 1], int.from_bytes(data[at + 2 : at + 4], "little")
+        if size < 4:
+            msg = f"not a device path: a node of {size} bytes at offset {at}"
+            raise BootError(msg)
+        if at + size > len(data):
+            msg = f"not a device path: a node of {size} bytes at offset {at}, past the end ({len(data)} bytes)"
+            raise BootError(msg)
+        if kind == 0x7F:
+            instances.append("/".join(nodes))
+            nodes = []
+            at += size
+            if sub == 0xFF:
+                break
+            continue
+        nodes.append(_node_text(kind, sub, data[at + 4 : at + size]))
+        at += size
+    if at != len(data):
+        msg = f"not a device path: {len(data) - at} bytes after the end node"
+        raise BootError(msg)
+    return instances
+
+
+def err_out_argv(argv: list[str], knob: str | None) -> list[str]:
+    """argv (qemu_argv's) with std-VGA, and the ErrOut knob set to knob
+    unless it is None."""
+    extra = ["-device", _DEVICE["std-vga"]]
+    if knob is not None:
+        extra += ["-fw_cfg", f"name={ERR_OUT_KNOB},string={knob}"]
+    return [*argv, *extra]
+
+
+def dh_handles(out: str) -> list[str]:
+    """The handle lines of the Shell's `dh -p <protocol>`, stripped."""
+    return [m.group(0).strip() for m in re.finditer(r"^ *[0-9A-F]+: .*$", out, re.MULTILINE)]
+
+
+def err_out_consoles(g: Guest) -> dict[str, list[str]]:
+    """ErrOut's device path instances, as `dmpstore ErrOut` prints it, and
+    the handle lines of `dh -p` for each of ERR_OUT_PROTOCOLS. BootError if
+    ErrOut is not there or not a device path, or a protocol is on no handle.
+    """
+    data = hex_bytes(g.command("dmpstore ErrOut"))
+    if not data:
+        msg = f"{g.name}: `dmpstore ErrOut` printed no variable"
+        raise BootError(msg)
+    try:
+        got = {"ErrOut": device_paths(bytes.fromhex(data))}
+    except BootError as err:
+        msg = f"{g.name}: ErrOut: {err}"
+        raise BootError(msg) from err
+    for protocol in ERR_OUT_PROTOCOLS:
+        handles = dh_handles(g.command(f"dh -p {protocol}"))
+        if not handles:
+            msg = f"{g.name}: `dh -p {protocol}` listed no handle"
+            raise BootError(msg)
+        got[protocol] = handles
+    return got
+
+
+def _display(path: str) -> bool:
+    return "AcpiAdr(" in path
+
+
+def _serial(path: str) -> bool:
+    return "Uart(" in path
+
+
+def err_out_problem(consoles: dict[str, list[str]], display: bool) -> str | None:
+    """What is wrong with the consoles err_out_consoles read, when the
+    display must (display) or must not be in ErrOut; None if nothing.
+
+    ConsoleOut must hold the display and the serial port (else the boot had
+    nothing to test); ErrOut and StdErr must hold the serial port, and the
+    display exactly when display is true.
+    """
+    for what, has in (("display", _display), ("serial port", _serial)):
+        if not any(has(p) for p in consoles["ConsoleOut"]):
+            return f"ConsoleOut (`dh -p ConsoleOut`) holds no {what}: the boot had none to test"
+    for name, label in (("ErrOut", "ErrOut"), ("StdErr", "StdErr (`dh -p StdErr`)")):
+        paths = consoles[name]
+        shown = [p for p in paths if _display(p)]
+        if not display and shown:
+            return f"{label} holds the display ({', '.join(shown)})"
+        if display and not shown:
+            return f"{label} holds no display" + ("; the default puts it there" if name == "ErrOut" else "")
+        if not any(_serial(p) for p in paths):
+            return f"{label} holds no serial port"
+    return None
+
+
 def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Result:
     """Every boot check of s; the transcripts are kept in workdir."""
     workdir.mkdir(parents=True, exist_ok=True)
@@ -958,6 +1122,28 @@ def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Re
                 warm_reset_boot,
                 machine_argv(qemu_argv(qemu_dir, s, reset_vars, esp), machine),
             )
+
+        # r6 candidate: the display out of ErrOut with the knob false (patch
+        # 0021), X64 only; the boots in order, on one vars copy of their own.
+        if s.arch == "x64":
+            err_out: dict[str, bool | None] = {}
+            result.facts["err_out_display"] = err_out
+            err_vars = t / "err-out-vars.fd"
+            shutil.copyfile(s.vars, err_vars)
+            for name, knob, display in ERR_OUT_BOOTS:
+                err_out[name] = None
+
+                def err_out_boot(g: Guest, name: str = name, knob: str | None = knob, display: bool = display) -> None:
+                    g.prompt()
+                    consoles = err_out_consoles(g)
+                    err_out[name] = any(_display(p) for p in consoles["ErrOut"])
+                    problem = err_out_problem(consoles, display)
+                    if problem is not None:
+                        setting = f"{ERR_OUT_KNOB} not given" if knob is None else f"{ERR_OUT_KNOB}={knob}"
+                        msg = f"the ErrOut check (patch 0021), {setting} (boot {name}): {problem}"
+                        raise BootError(msg)
+
+                attempt(f"err-out-{name}", [], err_out_boot, err_out_argv(qemu_argv(qemu_dir, s, err_vars, esp), knob))
 
         if s.arch == "aarch64":
             cpus: dict[str, bool] = {}

@@ -2001,6 +2001,111 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       build the owner asked for; the owner may revisit). Checking that
       on CI, and whether a matrix is worth it, is §5.17.
 
+48. **Patch 0021, an fw_cfg knob keeps X64's PCI display out of ErrOut**
+    (r6 candidate; approved by the owner, 2026-12-07, for axl-sdk's
+    `backend/test_stderr_row.py`, which needs firmware that keeps errors
+    off the screen; §5 item 18).
+    - *The cause, read at the tag.* edk2 `2485aee40c` (pull request
+      #12977, merged 2026-09-07, in edk2-stable202611): OVMF's
+      `PreparePciDisplayDevicePath` (`OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c`)
+      adds the display's GOP path to ErrOut as well as ConOut, on every
+      boot. Its reason: ConSplitter gives StdErr other text modes than
+      ConOut when the two share some devices but not all (its example:
+      ConOut 128x40, ErrOut 80x50 with std-VGA and serial). So everything a
+      guest writes to StdErr reaches the screen, and an ErrOut the guest
+      writes without the display is rewritten at the next boot. Measured
+      on r5's X64 DEBUG (AlmaLinux 10 x86_64, QEMU 10.0.0, KVM; axl-sdk's
+      session the same day): a serial-only ErrOut (NV+BS+RT, 0x49 bytes),
+      `reset -s` with the NVRAM kept, and ErrOut was 0x67 bytes again, the
+      display appended (`PciRoot(0x0)/Pci(0x1,0x0)/AcpiAdr(...)`, as that
+      session recorded it).
+    - *Upstream, checked 2026-12-07:* tianocore/edk2's commits touching
+      `BdsPlatform.c` since (`e4771cff15`, `dd87bafc40`, `01bd046e7b`,
+      `85c3a53937`, `b51b8dfbb0`, the last 2026-11-05), its pull requests
+      and issues searched for ErrOut, and its open pull requests touching
+      PlatformBootManagerLib: no revert, no knob, nothing open on it.
+    - *Prior art in the file.* `BdsPlatform.c` already reads
+      `opt/org.tianocore/FirmwareSetupSupport` and
+      `opt/org.tianocore/EFIShellSupport` with `QemuFwCfgParseBool`
+      (QemuFwCfgSimpleParserLib), defaulting to TRUE when the file is
+      absent or does not parse. The knob is the same shape, in this
+      repository's namespace, `opt/com.aximcode/`, never `org.tianocore`.
+    - *The patch.* `PreparePciDisplayDevicePath` reads
+      `opt/com.aximcode/ErrOutDisplay`. True, absent or unparsable: as
+      before, the display goes to ConOut and ErrOut. False: ConOut only,
+      and the display is *removed* from ErrOut
+      (`EfiBootManagerUpdateConsoleVariable (ErrOut, NULL, DevicePath)`),
+      not only left out, so a vars file a default boot wrote follows the
+      setting too. The approval named "does not add"; removal is the
+      stronger form, chosen because without it a guest whose vars file
+      a default boot wrote (a pool's kept vars) would keep the display
+      (the `no-removal` sabotage below shows the check telling the two
+      apart). QemuFwCfgParseBool takes, in any case, `true`,
+      `yes`, `y`, `enable`, `enabled`, `1` and `false`, `no`, `n`,
+      `disable`, `disabled`, `0`, and drops one trailing newline (a
+      `file=` value). The consumer's line:
+      `-fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n`.
+      `BmDelPartMatchInstance` removes an ErrOut instance whose leading bytes
+      match the GOP path (the display's PCI path alone too); if nothing
+      were left the variable would be kept unchanged, but OVMF X64 always
+      puts the ISA serial port in ErrOut (`PrepareLpcBridgeDevicePath`),
+      so that does not arise. The Bhyve copy
+      (`PlatformBootManagerLibBhyve`) is built only by `BhyveX64.dsc` and is
+      not patched. AARCH64 (ArmVirtQemu's `PlatformBootManagerLibLight`)
+      also puts a display in ErrOut and has no knob: out of this patch's
+      scope, a candidate if a consumer asks.
+    - *Its check* (`boot.ERR_OUT_BOOTS`, in `boot.run`, every X64 set, and
+      `build.sh check`): four boots in order on one vars copy, each with
+      `-device VGA,edid=off` and the serial port, the knob `n` (a new vars
+      file), not given, `y`, then `n` again (a vars file whose ErrOut holds
+      the display). Each reads ErrOut (`dmpstore ErrOut`, decoded by
+      `boot.device_paths`) and the handles ConSplitter's StdErr and ConOut
+      bind (`dh -p StdErr`, `dh -p ConsoleOut`: the handles ConPlatformDxe
+      gave the StandardError and ConsoleOut device GUIDs because ErrOut or
+      ConOut named them). ConsoleOut must hold the display and the serial
+      port (else the boot had nothing to test); ErrOut and StdErr the
+      serial port, and the display exactly when the knob is not false.
+      ErrOutDev is no measure: ConPlatformDxe appends every text output
+      device to it whatever ErrOut says, and the first GREEN attempt,
+      which read it, failed on the patched image for that reason. Stated as
+      `measured.err_out_display` (a bool per boot: whether ErrOut held the
+      display).
+    - *RED* on r5's X64 DEBUG (the tree without 0021; AlmaLinux 10
+      x86_64, QEMU 10.0.0, KVM, this branch's `boot.run`): `n` and
+      `n-after-y` both `ErrOut holds the display
+      (PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100))`, ErrOut 0x67 bytes;
+      `absent` and `y` passed; every other boot check passed.
+      *GREEN* on this branch's `build.sh build --only x64:DEBUG` (gcc 14,
+      `JOBS=4`): every check passed; `measured.err_out_display` `n` false,
+      `absent` true, `y` true, `n-after-y` false. ErrOut was 0x49 bytes
+      (`PciRoot(0x0)/Pci(0x1F,0x0)/Acpi(PNP0501,0x0)/Uart(115200,8,N,1)/VenUtf8()`)
+      after both `n` boots and 0x67 bytes (the display
+      `PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100)`, then the serial
+      port) after `absent` and `y`; `dh -p StdErr` listed only the serial
+      handle with `n`, the GOP handle and the serial handle otherwise.
+    - *Sabotage* (this branch, `--only x64:DEBUG`, the patch file
+      restored by `cp` and `touch` and checked by sha256 after each):
+      *knob ignored* (`if (TRUE || ErrOutDisplay)`): `n` and `n-after-y`
+      `ErrOut holds the display (PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100))`,
+      nothing else failing; *no removal* (the knob false leaves the display
+      out but removes nothing): only `n-after-y` failed, the same message,
+      so the fresh-vars boot alone would not have seen it. Unit
+      `ErrOutTests` and `ErrOutGuestTests` (the device path decoder on r5's
+      own dump, its refusals, each of the check's refusals, a stand-in
+      Shell) went RED before the code existed.
+    - *The modes* (`tests/repro/repro.py modes`, ConModes.efi from
+      ReproPkg, on the GREEN build; q35, std-VGA without EDID, serial):
+      knob `n`: ConOut 160x42 (modes 80x25, 100x31, 128x40, 160x42), StdErr
+      240x56 (modes 80x25, 80x50, 100x31, 128x40, 160x42, 240x56: the
+      serial port's own, §4.5). Knob absent or `y`: ConOut and StdErr both
+      160x42, the same four modes. So the split upstream described does
+      appear with the knob set, at this release's modes: 160x42 against
+      240x56, not 128x40 against 80x50. The Shell's `mode 80 25` sets
+      ConOut only: StdErr stayed at its mode (240x56 with `n`, 160x42
+      otherwise). A consumer that sets the knob gets StdErr output laid out
+      for the serial port's largest mode on the same terminal ConOut uses at
+      another; that is the cost it opts into (CONSUMERS.md says so).
+
 ## 5. Open decisions (the owner's)
 
 1. **Release signing.** A release is checked by sha256 only. GitHub's artifact
@@ -2238,6 +2343,15 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
     default (its "Build, check and pack" against 46348900388's 1596 s).
     *Recommendation:* make that check; build the matrix only if CI's run
     time becomes a problem.
+
+18. **Candidates for the next release (r6)** (opened 2026-12-07).
+    - **Patch 0021, the ErrOut knob** (approved by the owner 2026-12-07,
+      asked for by axl-sdk's `backend/test_stderr_row.py`): §4.48. Its
+      boot check adds `measured.err_out_display`, a field added as
+      RELEASE-FORMAT.md allows; the consumers are told with r6's notes.
+      Not tagged: the release, its contents and when are the owner's
+      (CLAUDE.md, "Few, long-lived releases": sweep the consumers first).
+    - The ISA-in-the-manifest suggestion (§5 item 16) carries over.
 
 ## 6. Assumptions
 

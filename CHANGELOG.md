@@ -2,6 +2,23 @@
 
 Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 
+## Unreleased (r6 candidate)
+
+- **`0021-err-out-display-knob.patch`**: on X64, QEMU's
+  `-fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n` keeps the PCI
+  display out of ErrOut, so StdErr is the serial port alone and errors stay
+  off the screen. Since edk2-stable202611 OVMF adds the display to ErrOut as
+  well as ConOut on every boot (edk2 `2485aee40c`), which stays the default:
+  without the knob, or with it true, nothing changes. With it false the
+  display is also removed from an ErrOut a default boot wrote. The cost:
+  StdErr then runs at the serial port's mode (240x56) while ConOut runs at
+  the mode the display and serial share (160x42). A new boot check on every
+  X64 set (`measured.err_out_display`: four boots with the knob `n`, absent,
+  `y`, then `n` again, reading ErrOut and the handles StdErr binds). AARCH64
+  is unchanged and has no such knob.
+- **`tests/repro`** gains ConModes.efi and `repro.py modes`, which print
+  ConOut's and StdErr's text modes.
+
 ## edk2-stable202611-r5
 
 One more patch (0020) with a check of its own, and a faster build. The
