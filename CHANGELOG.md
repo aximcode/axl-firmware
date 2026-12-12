@@ -19,6 +19,20 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 - **`tests/repro`** gains ConModes.efi and `repro.py modes`, which print
   ConOut's and StdErr's text modes.
 
+### Requested for r6, not built yet
+
+- **AARCH64 EFI_MP_SERVICES** (uwt, 2026-12-11): build ArmVirtQemu with
+  `-D MP_SERVICES_ENABLE=TRUE`, which adds `ArmPkg/Drivers/ArmPsciMpServicesDxe`
+  (ArmVirtQemu.dsc ~376, ArmVirtQemuFvMain.fdf.inc ~93; the flag defaults
+  to FALSE at dsc line 38; build.sh ~767 passes no such define). uwt runs
+  diagnostics on an application processor (StartupThisAP, non-blocking) and
+  finds no MpServices protocol on AARCH64 r5, with or without `-smp 2`; X64
+  OVMF has it. Unverified: the driver under TCG `-machine virt` (PSCI comes
+  from virt). Before building, sweep the consumers for what an AARCH64
+  MpServices changes: axl-sdk's MP tests and SKIP balancers assume none
+  there. Needs a boot check (present with `-smp 2`, an AP runs a
+  procedure) with its control and sabotage in PROPERTIES.md.
+
 ## edk2-stable202611-r5
 
 One more patch (0020) with a check of its own, and a faster build. The
