@@ -13,7 +13,12 @@ and "EFIShellSupport" are, now opts out: when it says false ("n", "no",
 "false", "0", "disable", "disabled", any case) the display is added to
 ConOut only and removed from ErrOut, so StdErr is the serial console
 alone. It is removed, not only left out, so a variable store written by
-a boot with the default follows the setting too. Absent or unparsable,
+a boot with the default (or by a guest) follows the setting too. The
+removal is made at the end of PlatformInitializeConsole(), once every
+console device is in ErrOut: removing every instance of a console
+variable leaves it unchanged, and on q35 the display (00:02.0) is visited
+before the LPC bridge (00:1f.0) adds the serial port, so an ErrOut that
+held the display alone would otherwise keep it. Absent or unparsable,
 the default stands.
 
     -fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n
@@ -23,29 +28,46 @@ axl-firmware's patch against edk2-stable202611, applied after
 
 ---
 diff --git a/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c b/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c
-index f294ab9..f7ec7be 100644
+index f294ab9..7e76d91 100644
 --- a/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c
 +++ b/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c
-@@ -752,7 +752,8 @@ GetGopDevicePath (
+@@ -28,6 +28,14 @@ VOID       *mEmuVariableEventReg;
+ EFI_EVENT  mEmuVariableEvent;
+ UINT16     mHostBridgeDevId;
+ 
++//
++// The PCI displays' device paths (a multi-instance path) that
++// PreparePciDisplayDevicePath kept out of ErrOut, because QEMU's fw_cfg file
++// "opt/com.aximcode/ErrOutDisplay" says false; PlatformInitializeConsole
++// removes them from ErrOut once every console device has been added to it.
++//
++STATIC EFI_DEVICE_PATH_PROTOCOL  *mErrOutDisplayPaths;
++
+ //
+ // Table of host IRQs matching PCI IRQs A-D
+ // (for configuring PCI Interrupt Line register)
+@@ -752,7 +760,9 @@ GetGopDevicePath (
  }
  
  /**
 -  Add PCI display to ConOut.
 +  Add PCI display to ConOut, and to ErrOut unless QEMU's fw_cfg file
-+  "opt/com.aximcode/ErrOutDisplay" says false: then remove it from ErrOut.
++  "opt/com.aximcode/ErrOutDisplay" says false: then record it in
++  mErrOutDisplayPaths, for PlatformInitializeConsole to remove from ErrOut.
  
    @param[in] DeviceHandle  Handle of the PCI display device.
  
-@@ -769,6 +770,8 @@ PreparePciDisplayDevicePath (
+@@ -769,6 +779,9 @@ PreparePciDisplayDevicePath (
    EFI_STATUS                Status;
    EFI_DEVICE_PATH_PROTOCOL  *DevicePath;
    EFI_DEVICE_PATH_PROTOCOL  *GopDevicePath;
++  EFI_DEVICE_PATH_PROTOCOL  *Paths;
 +  RETURN_STATUS             KnobStatus;
 +  BOOLEAN                   ErrOutDisplay;
  
    DevicePath    = NULL;
    GopDevicePath = NULL;
-@@ -785,7 +788,25 @@ PreparePciDisplayDevicePath (
+@@ -785,7 +798,35 @@ PreparePciDisplayDevicePath (
    DevicePath = GopDevicePath;
  
    EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
@@ -57,7 +79,10 @@ index f294ab9..f7ec7be 100644
 +  // not all. "-fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n" keeps
 +  // StdErr on the serial console alone, for a guest that must keep its
 +  // errors off the screen. The display is then removed from ErrOut, not only
-+  // left out, so a variable store a default boot wrote follows the setting.
++  // left out, so a variable store a default boot (or a guest) wrote follows
++  // the setting. The removal waits for PlatformInitializeConsole's end:
++  // removing every instance leaves ErrOut unchanged, and on q35 the display
++  // (00:02.0) is visited before the LPC bridge (00:1f.0) adds the serial port.
 +  //
 +  KnobStatus = QemuFwCfgParseBool ("opt/com.aximcode/ErrOutDisplay", &ErrOutDisplay);
 +  if (RETURN_ERROR (KnobStatus)) {
@@ -66,9 +91,56 @@ index f294ab9..f7ec7be 100644
 +
 +  if (ErrOutDisplay) {
 +    EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
-+  } else {
-+    EfiBootManagerUpdateConsoleVariable (ErrOut, NULL, DevicePath);
++  } else if (DevicePath != NULL) {
++    Paths = AppendDevicePathInstance (mErrOutDisplayPaths, DevicePath);
++    if (Paths != NULL) {
++      if (mErrOutDisplayPaths != NULL) {
++        FreePool (mErrOutDisplayPaths);
++      }
++
++      mErrOutDisplayPaths = Paths;
++    }
 +  }
  
    return EFI_SUCCESS;
  }
+@@ -1117,7 +1158,10 @@ PlatformInitializeConsole (
+   IN PLATFORM_CONSOLE_CONNECT_ENTRY  *PlatformConsole
+   )
+ {
+-  UINTN  Index;
++  UINTN                     Index;
++  EFI_DEVICE_PATH_PROTOCOL  *Remaining;
++  EFI_DEVICE_PATH_PROTOCOL  *Instance;
++  UINTN                     Size;
+ 
+   //
+   // Do platform specific PCI Device check and add them to ConOut, ConIn,
+@@ -1166,6 +1210,27 @@ PlatformInitializeConsole (
+         );
+     }
+   }
++
++  //
++  // Every console device is in ErrOut now: remove the displays
++  // PreparePciDisplayDevicePath kept out of it ("opt/com.aximcode/ErrOutDisplay"
++  // false), one instance at a time.
++  //
++  Remaining = mErrOutDisplayPaths;
++  while (Remaining != NULL) {
++    Instance = GetNextDevicePathInstance (&Remaining, &Size);
++    if (Instance == NULL) {
++      break;
++    }
++
++    EfiBootManagerUpdateConsoleVariable (ErrOut, NULL, Instance);
++    FreePool (Instance);
++  }
++
++  if (mErrOutDisplayPaths != NULL) {
++    FreePool (mErrOutDisplayPaths);
++    mErrOutDisplayPaths = NULL;
++  }
+ }
+ 
+ /**

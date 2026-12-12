@@ -188,8 +188,9 @@ copied by hand (`--from <path> --sha256 <hex>`) where there is no network.
   ErrOut the guest writes without the display is rewritten at the next boot.
   With the knob false (`n`, `no`, `false`, `0`, `disable`, `disabled`, any
   case; QemuFwCfgParseBool's spellings) the display goes to ConOut only and
-  is removed from ErrOut, even from a vars file a default boot wrote: StdErr
-  is the serial port alone. Absent, true, or a value it cannot parse, the
+  is removed from ErrOut, even from a vars file a default boot wrote or one
+  whose ErrOut the guest set to the display alone: StdErr is the serial port
+  alone. Absent, true, or a value it cannot parse, the
   default stands. The cost upstream gave for the default: ConSplitter then
   gives StdErr the serial port's modes, which can differ from ConOut's
   (DESIGN §4.48 has the modes measured). AARCH64 (ArmVirtQemu's

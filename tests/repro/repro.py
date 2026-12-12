@@ -34,8 +34,9 @@ verdict line:
   idle Shell, per second; patch 0012 lowers them.
 - modes: std-VGA and the serial port, with the fw_cfg knob
   boot.ERR_OUT_KNOB set to --knob (not given without it); ConModes.efi
-  prints ConOut's and StdErr's text modes, and the boot's ErrOut,
-  ErrOutDev and ConOut instances are printed (boot.err_out_consoles), then
+  prints ConOut's and StdErr's text modes, and the boot's ErrOut instances
+  and the handles StdErr and ConsoleOut bind are printed
+  (boot.err_out_consoles), then
   ConModes runs again after `mode 80 25`. A measurement, with no verdict.
 
 On a failure, QEMU's registers, 40 samples of the PC and (X64) the frame

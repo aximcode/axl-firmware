@@ -33,9 +33,10 @@ own Shell:
   virt): `reset -w`, which must restart the firmware into a new Shell
   (patch 0020).
 - X64, std-VGA and serial, the fw_cfg knob ERR_OUT_KNOB false, absent,
-  true, then false again, on one vars file: ErrOut (`dmpstore`) and StdErr's
-  devices (`dh -p StdErr`) must hold the display exactly when the knob is
-  not false, and the serial port always (patch 0021).
+  true, false again, then (once the guest has written an ErrOut holding the
+  display alone) false once more, on one vars file: ErrOut (`dmpstore`) and
+  StdErr's devices (`dh -p StdErr`) must hold the display exactly when the
+  knob is not false, and the serial port always (patch 0021).
 
 X64 runs under KVM when /dev/kvm is usable, else TCG; AARCH64 under TCG.
 """
@@ -128,16 +129,30 @@ WARM_RESET_MACHINES = {"x64": ("q35,i8042=off", "pc,i8042=off", "q35", "pc"), "a
 # and removed from ErrOut, so StdErr is the serial port alone.
 ERR_OUT_KNOB = "opt/com.aximcode/ErrOutDisplay"
 # The ErrOut boots, in order, all on one vars copy, each with std-VGA and
-# the serial port: its name, the knob's value (None: not given) and whether
-# the display must then be in ErrOut. The knob false on a new vars file
-# first; then the default (absent) and true, which put the display back:
-# the controls; then false again, on a vars file that holds the display.
-ERR_OUT_BOOTS: tuple[tuple[str, str | None, bool], ...] = (
-    ("n", "n", False),
-    ("absent", None, True),
-    ("y", "y", True),
-    ("n-after-y", "n", False),
+# the serial port: its name, the knob's value (None: not given), whether
+# the display must then be in ErrOut, and whether the boot then writes an
+# ErrOut holding the display alone (write_display_only_err_out) for the
+# next. The knob false on a new vars file first; then the default (absent)
+# and true, which put the display back: the controls; then false again, on
+# a vars file that holds the display; then false on a vars file whose ErrOut
+# is the display alone, as a guest may write it: OVMF reaches the display
+# (Pci 0x2) before the LPC bridge's serial port (Pci 0x1F), so a removal
+# made when the display is visited finds nothing else in ErrOut to keep.
+ERR_OUT_BOOTS: tuple[tuple[str, str | None, bool, bool], ...] = (
+    ("n", "n", False, False),
+    ("absent", None, True, False),
+    ("y", "y", True, False),
+    ("n-after-y", "n", False, True),
+    ("n-after-display-only", "n", False, False),
 )
+# Where the ErrOut boots put std-VGA (q35's first free slot, pinned so the
+# display's PCI path is known): its path is ERR_OUT_DISPLAY_PCI, then the
+# GOP's AcpiAdr node, or that PCI path bare (GetGopDevicePath's fallback
+# when no GOP has bound).
+ERR_OUT_DISPLAY_ADDR = "0x2"
+ERR_OUT_DISPLAY_PCI = "PciRoot(0x0)/Pci(0x2,0x0)"
+# EFI_GLOBAL_VARIABLE, ErrOut's vendor GUID.
+_GLOBAL_VARIABLE = "8BE4DF61-93CA-11D2-AA0D-00E098032B8C"
 # What the ErrOut boots read: the ErrOut variable (`dmpstore`), and the
 # handles ConSplitter's StdErr and ConOut bind (`dh -p`: those ConPlatformDxe
 # gave EFI_STANDARD_ERROR_DEVICE_GUID or EFI_CONSOLE_OUT_DEVICE_GUID because
@@ -835,8 +850,14 @@ def device_paths(data: bytes) -> list[str]:
     """A multi-instance device path (a console variable's value), one text
     per instance. BootError if data is not one: a node shorter than its
     header or running past the end, no end node, or bytes after it."""
-    instances: list[str] = []
+    return [text for text, _ in device_path_instances(data)]
+
+
+def device_path_instances(data: bytes) -> list[tuple[str, bytes]]:
+    """device_paths, each instance with its bytes (its nodes, no end node)."""
+    instances: list[tuple[str, bytes]] = []
     nodes: list[str] = []
+    start = 0
     at = 0
     while True:
         if at + 4 > len(data):
@@ -850,9 +871,10 @@ def device_paths(data: bytes) -> list[str]:
             msg = f"not a device path: a node of {size} bytes at offset {at}, past the end ({len(data)} bytes)"
             raise BootError(msg)
         if kind == 0x7F:
-            instances.append("/".join(nodes))
+            instances.append(("/".join(nodes), data[start:at]))
             nodes = []
             at += size
+            start = at
             if sub == 0xFF:
                 break
             continue
@@ -865,9 +887,9 @@ def device_paths(data: bytes) -> list[str]:
 
 
 def err_out_argv(argv: list[str], knob: str | None) -> list[str]:
-    """argv (qemu_argv's) with std-VGA, and the ErrOut knob set to knob
-    unless it is None."""
-    extra = ["-device", _DEVICE["std-vga"]]
+    """argv (qemu_argv's) with std-VGA at ERR_OUT_DISPLAY_ADDR, and the
+    ErrOut knob set to knob unless it is None."""
+    extra = ["-device", f"{_DEVICE['std-vga']},addr={ERR_OUT_DISPLAY_ADDR}"]
     if knob is not None:
         extra += ["-fw_cfg", f"name={ERR_OUT_KNOB},string={knob}"]
     return [*argv, *extra]
@@ -878,20 +900,45 @@ def dh_handles(out: str) -> list[str]:
     return [m.group(0).strip() for m in re.finditer(r"^ *[0-9A-F]+: .*$", out, re.MULTILINE)]
 
 
+def _variable(g: Guest, name: str) -> list[tuple[str, bytes]]:
+    """The console variable name's instances (device_path_instances), as
+    `dmpstore` prints it. BootError if it is not there or not a device path.
+    """
+    data = hex_bytes(g.command(f"dmpstore {name}"))
+    if not data:
+        msg = f"{g.name}: `dmpstore {name}` printed no variable"
+        raise BootError(msg)
+    try:
+        return device_path_instances(bytes.fromhex(data))
+    except BootError as err:
+        msg = f"{g.name}: {name}: {err}"
+        raise BootError(msg) from err
+
+
+def write_display_only_err_out(g: Guest) -> None:
+    """Write ErrOut as the display alone, ConOut's display instance, as a
+    guest may (`setvar -nv`), for the next boot. BootError if ConOut holds
+    not exactly one display, or ErrOut does not read back as it.
+    """
+    shown = [(text, raw) for text, raw in _variable(g, "ConOut") if _display(text)]
+    if len(shown) != 1:
+        msg = f"{g.name}: ConOut holds {len(shown)} displays, not one: no display-only ErrOut to write"
+        raise BootError(msg)
+    text, raw = shown[0]
+    value = (raw + b"\x7f\xff\x04\x00").hex().upper()
+    g.command(f"setvar ErrOut -guid {_GLOBAL_VARIABLE} -bs -rt -nv =H{value}")
+    got = [t for t, _ in _variable(g, "ErrOut")]
+    if got != [text]:
+        msg = f"{g.name}: `setvar ErrOut` to the display alone ({text}) read back as {got}"
+        raise BootError(msg)
+
+
 def err_out_consoles(g: Guest) -> dict[str, list[str]]:
     """ErrOut's device path instances, as `dmpstore ErrOut` prints it, and
     the handle lines of `dh -p` for each of ERR_OUT_PROTOCOLS. BootError if
     ErrOut is not there or not a device path, or a protocol is on no handle.
     """
-    data = hex_bytes(g.command("dmpstore ErrOut"))
-    if not data:
-        msg = f"{g.name}: `dmpstore ErrOut` printed no variable"
-        raise BootError(msg)
-    try:
-        got = {"ErrOut": device_paths(bytes.fromhex(data))}
-    except BootError as err:
-        msg = f"{g.name}: ErrOut: {err}"
-        raise BootError(msg) from err
+    got = {"ErrOut": [text for text, _ in _variable(g, "ErrOut")]}
     for protocol in ERR_OUT_PROTOCOLS:
         handles = dh_handles(g.command(f"dh -p {protocol}"))
         if not handles:
@@ -902,7 +949,10 @@ def err_out_consoles(g: Guest) -> dict[str, list[str]]:
 
 
 def _display(path: str) -> bool:
-    return "AcpiAdr(" in path
+    """Whether path (a device path's text, or a `dh` line's shortened one)
+    is the display: its PCI path bare or with the GOP's node after it, or a
+    GOP's AcpiAdr node."""
+    return path == ERR_OUT_DISPLAY_PCI or path.startswith(ERR_OUT_DISPLAY_PCI + "/") or "AcpiAdr(" in path
 
 
 def _serial(path: str) -> bool:
@@ -1144,10 +1194,12 @@ def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Re
             result.facts["err_out_display"] = err_out
             err_vars = t / "err-out-vars.fd"
             shutil.copyfile(s.vars, err_vars)
-            for name, knob, display in ERR_OUT_BOOTS:
+            for name, knob, display, write in ERR_OUT_BOOTS:
                 err_out[name] = None
 
-                def err_out_boot(g: Guest, name: str = name, knob: str | None = knob, display: bool = display) -> None:
+                def err_out_boot(
+                    g: Guest, name: str = name, knob: str | None = knob, display: bool = display, write: bool = write
+                ) -> None:
                     g.prompt()
                     consoles = err_out_consoles(g)
                     err_out[name] = any(_display(p) for p in consoles["ErrOut"])
@@ -1156,6 +1208,8 @@ def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Re
                         setting = f"{ERR_OUT_KNOB} not given" if knob is None else f"{ERR_OUT_KNOB}={knob}"
                         msg = f"the ErrOut check (patch 0021), {setting} (boot {name}): {problem}"
                         raise BootError(msg)
+                    if write:
+                        write_display_only_err_out(g)
 
                 attempt(f"err-out-{name}", [], err_out_boot, err_out_argv(qemu_argv(qemu_dir, s, err_vars, esp), knob))
 

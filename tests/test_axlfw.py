@@ -24,7 +24,7 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from unittest import mock
 from pathlib import Path
 
@@ -1763,6 +1763,9 @@ _SERIAL_BYTES = bytes.fromhex(
     "030e1300" "00000000" "00c2010000000000" "080101"
     "030a1400" "d6a015adec8bcf4aa073d01de77e2d88"
 )  # fmt: skip
+# The display's PCI path bare: GetGopDevicePath's fallback when no GOP bound.
+_DISPLAY_PCI = "PciRoot(0x0)/Pci(0x2,0x0)"
+_DISPLAY_PCI_BYTES = bytes.fromhex("02010c00d041030a00000000" "010106000002")
 _END_INSTANCE = bytes.fromhex("7f010400")
 _END = bytes.fromhex("7fff0400")
 
@@ -1793,21 +1796,36 @@ class ErrOutTests(unittest.TestCase):
         self.assertEqual(boot.ERR_OUT_KNOB, "opt/com.aximcode/ErrOutDisplay")
         self.assertEqual(
             boot.ERR_OUT_BOOTS,
-            (("n", "n", False), ("absent", None, True), ("y", "y", True), ("n-after-y", "n", False)),
+            (
+                ("n", "n", False, False),
+                ("absent", None, True, False),
+                ("y", "y", True, False),
+                ("n-after-y", "n", False, True),
+                ("n-after-display-only", "n", False, False),
+            ),
         )
 
     def test_argv(self) -> None:
         argv = ["qemu", "-machine", "q35"]
         self.assertEqual(
             boot.err_out_argv(argv, "n"),
-            ["qemu", "-machine", "q35", "-device", "VGA,edid=off",
+            ["qemu", "-machine", "q35", "-device", "VGA,edid=off,addr=0x2",
              "-fw_cfg", "name=opt/com.aximcode/ErrOutDisplay,string=n"],
         )  # fmt: skip
-        self.assertEqual(boot.err_out_argv(argv, None), ["qemu", "-machine", "q35", "-device", "VGA,edid=off"])
+        self.assertEqual(
+            boot.err_out_argv(argv, None), ["qemu", "-machine", "q35", "-device", "VGA,edid=off,addr=0x2"]
+        )
         self.assertEqual(argv, ["qemu", "-machine", "q35"])
 
     def test_r5_dump(self) -> None:
         self.assertEqual(boot.device_paths(bytes.fromhex(boot.hex_bytes(_ERR_OUT_R5))), [_DISPLAY, _SERIAL])
+
+    def test_instances(self) -> None:
+        self.assertEqual(
+            boot.device_path_instances(_paths(_DISPLAY_BYTES, _SERIAL_BYTES)),
+            [(_DISPLAY, _DISPLAY_BYTES), (_SERIAL, _SERIAL_BYTES)],
+        )
+        self.assertEqual(boot.device_path_instances(_paths(_DISPLAY_PCI_BYTES)), [(_DISPLAY_PCI, _DISPLAY_PCI_BYTES)])
 
     def test_stand_in_dump(self) -> None:
         self.assertEqual(_dmpstore("ErrOut", _paths(_DISPLAY_BYTES, _SERIAL_BYTES)), _ERR_OUT_R5)
@@ -1843,11 +1861,13 @@ class ErrOutTests(unittest.TestCase):
 
     def test_refused(self) -> None:
         both = _paths(_DISPLAY_BYTES, _SERIAL_BYTES)
+        bare = _paths(_DISPLAY_PCI_BYTES, _SERIAL_BYTES)
         serial = _paths(_SERIAL_BYTES)
         display = _paths(_DISPLAY_BYTES)
         dh_both = [_DH_DISPLAY, _DH_SERIAL]
         cases = (
             (self.consoles(both, dh_both), False, f"ErrOut holds the display ({_DISPLAY})"),
+            (self.consoles(bare, [_DH_SERIAL]), False, f"ErrOut holds the display ({_DISPLAY_PCI})"),
             (self.consoles(serial, dh_both), False, f"StdErr (`dh -p StdErr`) holds the display ({_DH_DISPLAY})"),
             (self.consoles(serial, [_DH_SERIAL]), True, "ErrOut holds no display; the default puts it there"),
             (self.consoles(both, [_DH_SERIAL]), True, "StdErr (`dh -p StdErr`) holds no display"),
@@ -1868,6 +1888,21 @@ class ErrOutTests(unittest.TestCase):
             with self.subTest(want=want):
                 self.assertEqual(boot.err_out_problem(consoles, display_expected), want)
 
+    def test_display_forms(self) -> None:
+        bare = _paths(_DISPLAY_PCI_BYTES, _SERIAL_BYTES)
+        self.assertIsNone(boot.err_out_problem(self.consoles(bare, [_DH_DISPLAY, _DH_SERIAL]), True))
+        for path, want in (
+            (_DISPLAY, True),
+            (_DISPLAY_PCI, True),
+            (_DH_DISPLAY, True),
+            (_SERIAL, False),
+            (_DH_SERIAL, False),
+            ("PciRoot(0x0)/Pci(0x2,0x1)", False),
+            ("PciRoot(0x0)/Pci(0x20,0x0)", False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(boot._display(path), want)  # pyright: ignore[reportPrivateUsage]
+
     def test_handles(self) -> None:
         self.assertEqual(boot.dh_handles(_DH_STD_ERR_R5), [_DH_DISPLAY, _DH_SERIAL])
         self.assertEqual(boot.dh_handles("Protocol Name 'ConOut' could not be identified.\n"), [])
@@ -1875,7 +1910,8 @@ class ErrOutTests(unittest.TestCase):
 
 # A stand-in Shell answering `dmpstore <name>` and `dh -p <protocol>` from
 # its argument, a JSON object of command to output; any other line gives
-# the prompt back.
+# the prompt back. A key `after:<command>` holds answers that replace the
+# others once that exact command has been received.
 _FAKE_DMPSTORE_SHELL = r"""
 import json, os, sys
 answers = json.loads(sys.argv[1])
@@ -1887,6 +1923,7 @@ while (c := os.read(0, 1)):
     if c == b"\r":
         out("\r\n")
         cmd = line.decode()
+        answers.update(answers.pop("after:" + cmd, {}))
         if cmd in answers:
             out(answers[cmd].replace("\n", "\r\n"))
         elif cmd.startswith("dmpstore "):
@@ -1905,7 +1942,7 @@ class ErrOutGuestTests(unittest.TestCase):
     """err_out_consoles reads ErrOut, and StdErr's and ConsoleOut's handles,
     from the Shell."""
 
-    def guest(self, t: str, answers: dict[str, str]) -> boot.Guest:
+    def guest(self, t: str, answers: Mapping[str, object]) -> boot.Guest:
         argv = [sys.executable, "-c", _FAKE_DMPSTORE_SHELL, json.dumps(answers)]
         g = boot.Guest(argv, Path(t), Path(t), "fake", 5)
         self.addCleanup(g.close)
@@ -1937,6 +1974,51 @@ class ErrOutGuestTests(unittest.TestCase):
             with self.assertRaises(boot.BootError) as err:
                 boot.err_out_consoles(g)
             self.assertEqual(str(err.exception), "fake: `dh -p StdErr` listed no handle")
+
+    _SETVAR = (
+        "setvar ErrOut -guid 8BE4DF61-93CA-11D2-AA0D-00E098032B8C -bs -rt -nv =H"
+        + (_DISPLAY_BYTES + _END).hex().upper()
+    )
+
+    def test_write_display_only(self) -> None:
+        con_out = _dmpstore("ConOut", _paths(_SERIAL_BYTES, _DISPLAY_BYTES))
+        with tempfile.TemporaryDirectory() as t:
+            g = self.guest(
+                t,
+                {
+                    "dmpstore ConOut": con_out,
+                    "dmpstore ErrOut": _ERR_OUT_R5,
+                    f"after:{self._SETVAR}": {"dmpstore ErrOut": _dmpstore("ErrOut", _paths(_DISPLAY_BYTES))},
+                },
+            )
+            boot.write_display_only_err_out(g)
+
+    def test_write_refused(self) -> None:
+        one = _dmpstore("ConOut", _paths(_SERIAL_BYTES, _DISPLAY_BYTES))
+        cases = (
+            (
+                {"dmpstore ConOut": _dmpstore("ConOut", _paths(_SERIAL_BYTES)), "dmpstore ErrOut": _ERR_OUT_R5},
+                "fake: ConOut holds 0 displays, not one: no display-only ErrOut to write",
+            ),
+            (
+                {"dmpstore ConOut": one, "dmpstore ErrOut": _ERR_OUT_R5},
+                f"fake: `setvar ErrOut` to the display alone ({_DISPLAY}) read back as {[_DISPLAY, _SERIAL]}",
+            ),
+            ({"dmpstore ErrOut": _ERR_OUT_R5}, "fake: `dmpstore ConOut` printed no variable"),
+            (
+                {
+                    "dmpstore ConOut": _dmpstore("ConOut", _paths(_DISPLAY_PCI_BYTES, _SERIAL_BYTES, _DISPLAY_BYTES)),
+                    "dmpstore ErrOut": _ERR_OUT_R5,
+                },
+                "fake: ConOut holds 2 displays, not one: no display-only ErrOut to write",
+            ),
+        )
+        for answers, want in cases:
+            with self.subTest(want=want), tempfile.TemporaryDirectory() as t:
+                g = self.guest(t, answers)
+                with self.assertRaises(boot.BootError) as err:
+                    boot.write_display_only_err_out(g)
+                self.assertEqual(str(err.exception), want)
 
 
 

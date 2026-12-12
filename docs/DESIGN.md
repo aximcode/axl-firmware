@@ -2047,18 +2047,34 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       `-fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n`.
       `BmDelPartMatchInstance` removes an ErrOut instance whose leading bytes
       match the GOP path (the display's PCI path alone too); if nothing
-      were left the variable would be kept unchanged, but OVMF X64 always
-      puts the ISA serial port in ErrOut (`PrepareLpcBridgeDevicePath`),
-      so that does not arise. The Bhyve copy
+      is left, `EfiBootManagerUpdateConsoleVariable` writes nothing and
+      the variable keeps its value (`BmConsole.c`, `NewDevicePath ==
+      NULL`). So the removal is made at the end of
+      `PlatformInitializeConsole`, once every console device has been
+      added: `PreparePciDisplayDevicePath` only records each display
+      (`mErrOutDisplayPaths`, freed after the removal; the function runs
+      twice a boot, and each run removes its own). The first form of the
+      patch removed the display when it visited it, and that is wrong on
+      q35: `VisitAllPciInstances` reaches the display (00:02.0) before
+      the LPC bridge (00:1f.0) whose pass adds the ISA serial port
+      (`PrepareLpcBridgeDevicePath`), so an ErrOut a guest wrote as the
+      display alone kept it: the removal left nothing and wrote nothing,
+      then the serial port was appended, ErrOut = [display, serial] with
+      the knob false (found by review, 2026-12-12; RED below). OVMF X64
+      always adds the ISA serial port to ErrOut, so at the end it is never
+      emptied by the removal. The Bhyve copy
       (`PlatformBootManagerLibBhyve`) is built only by `BhyveX64.dsc` and is
       not patched. AARCH64 (ArmVirtQemu's `PlatformBootManagerLibLight`)
       also puts a display in ErrOut and has no knob: out of this patch's
       scope, a candidate if a consumer asks.
     - *Its check* (`boot.ERR_OUT_BOOTS`, in `boot.run`, every X64 set, and
-      `build.sh check`): four boots in order on one vars copy, each with
-      `-device VGA,edid=off` and the serial port, the knob `n` (a new vars
-      file), not given, `y`, then `n` again (a vars file whose ErrOut holds
-      the display). Each reads ErrOut (`dmpstore ErrOut`, decoded by
+      `build.sh check`): five boots in order on one vars copy, each with
+      `-device VGA,edid=off,addr=0x2` and the serial port, the knob `n` (a
+      new vars file), not given, `y`, `n` again (a vars file whose ErrOut
+      holds the display), then `n` once more after the fourth boot wrote
+      ErrOut as the display alone (`boot.write_display_only_err_out`:
+      ConOut's display instance, `setvar ErrOut ... -nv =H<bytes>`, read
+      back with `dmpstore`). Each reads ErrOut (`dmpstore ErrOut`, decoded by
       `boot.device_paths`) and the handles ConSplitter's StdErr and ConOut
       bind (`dh -p StdErr`, `dh -p ConsoleOut`: the handles ConPlatformDxe
       gave the StandardError and ConsoleOut device GUIDs because ErrOut or
@@ -2067,9 +2083,14 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       serial port, and the display exactly when the knob is not false.
       ErrOutDev is no measure: ConPlatformDxe appends every text output
       device to it whatever ErrOut says, and the first GREEN attempt,
-      which read it, failed on the patched image for that reason. Stated as
-      `measured.err_out_display` (a bool per boot: whether ErrOut held the
-      display).
+      which read it, failed on the patched image for that reason. The
+      display is its PCI path, `PciRoot(0x0)/Pci(0x2,0x0)` (std-VGA's
+      address pinned for that), bare or with a node after it, or a `dh`
+      line's GOP node `AcpiAdr(`: `GetGopDevicePath` falls back to the bare
+      PCI path when no GOP has bound, and a check that knew only `AcpiAdr`
+      would pass an ErrOut holding that form (found by review,
+      2026-12-12). Stated as `measured.err_out_display` (a bool per boot:
+      whether ErrOut held the display).
     - *RED* on r5's X64 DEBUG (the tree without 0021; AlmaLinux 10
       x86_64, QEMU 10.0.0, KVM, this branch's `boot.run`): `n` and
       `n-after-y` both `ErrOut holds the display
@@ -2093,6 +2114,22 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       `ErrOutTests` and `ErrOutGuestTests` (the device path decoder on r5's
       own dump, its refusals, each of the check's refusals, a stand-in
       Shell) went RED before the code existed.
+    - *The review fix* (2026-12-12; the removal moved to the end of
+      `PlatformInitializeConsole`; the fifth boot; the bare PCI form). RED:
+      the check with its fifth boot on 0021's first form (`build.sh build
+      --only x64:DEBUG`, AlmaLinux 10 x86_64, gcc 14, QEMU 10.0.0, KVM):
+      `n-after-display-only` alone failed, `ErrOut holds the display
+      (PciRoot(0x0)/Pci(0x2,0x0)/AcpiAdr(0x80010100))`, ErrOut 0x67 bytes
+      after `n-after-y` had written it as the display alone (0x1E bytes,
+      read back). GREEN with the fix, the same build: every check passed;
+      ErrOut 0x49 bytes (the serial port alone) after `n`, `n-after-y` and
+      `n-after-display-only`, 0x67 after `absent` and `y`. That RED run is
+      also the sabotage: the old ordering, caught by the new boot alone.
+      Unit: `test_display_forms`, the bare-form refusal in
+      `test_refused`, `test_write_display_only`, `test_write_refused`,
+      each judgement mutated away in turn, RED. The knob-ignored and
+      no-removal sabotages above were made on the first form and not
+      repeated.
     - *The modes* (`tests/repro/repro.py modes`, ConModes.efi from
       ReproPkg, on the GREEN build; q35, std-VGA without EDID, serial):
       knob `n`: ConOut 160x42 (modes 80x25, 100x31, 128x40, 160x42), StdErr

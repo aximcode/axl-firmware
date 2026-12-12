@@ -10,11 +10,13 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
   off the screen. Since edk2-stable202611 OVMF adds the display to ErrOut as
   well as ConOut on every boot (edk2 `2485aee40c`), which stays the default:
   without the knob, or with it true, nothing changes. With it false the
-  display is also removed from an ErrOut a default boot wrote. The cost:
+  display is also removed from an ErrOut a default boot or the guest
+  wrote, one holding the display alone included. The cost:
   StdErr then runs at the serial port's mode (240x56) while ConOut runs at
   the mode the display and serial share (160x42). A new boot check on every
-  X64 set (`measured.err_out_display`: four boots with the knob `n`, absent,
-  `y`, then `n` again, reading ErrOut and the handles StdErr binds). AARCH64
+  X64 set (`measured.err_out_display`: five boots with the knob `n`, absent,
+  `y`, `n` again, then `n` after the guest wrote ErrOut as the display
+  alone, reading ErrOut and the handles StdErr binds). AARCH64
   is unchanged and has no such knob.
 - **`tests/repro`** gains ConModes.efi and `repro.py modes`, which print
   ConOut's and StdErr's text modes.
