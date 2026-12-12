@@ -6,7 +6,8 @@ WARM_RESET_MACHINES, on X64 one per ERR_OUT_BOOTS, and on AARCH64 one per
 CPU model, each from a FAT disk whose removable path holds the release's
 own Shell:
 
-- serial only: the Shell's `mode` list; a variable written (`setvar -nv`),
+- serial only: the Shell's `mode` list; MP services published (`dh -p
+  MpService`, with -smp 2); a variable written (`setvar -nv`),
   a reset (`reset`: a cold one, despite the fact's name
   `nv_after_warm_reset`), the variable read back (`dmpstore`); SMBIOS type 0's BIOS
   version (`smbiosview -t 0`); X64's debugcon output; then `reset -s`;
@@ -148,6 +149,11 @@ ERR_OUT_PROTOCOLS = ("StdErr", "ConsoleOut")
 _VENDOR_TEXT = {"AD15A0D6-8BEC-4ACF-A073-D01DE77E2D88": "VenUtf8()"}
 _PARITY = "DNEOMS"
 _STOP_BITS = ("D", "1", "1.5", "2")
+# EFI_MP_SERVICES_PROTOCOL, as the Shell's `dh -p` names it: X64's CpuDxe
+# and, from r6, AARCH64's ArmPsciMpServicesDxe publish it when there is more
+# than one processor (qemu_argv's -smp 2). Running a procedure on an AP is
+# mp.py's check, which needs an application.
+MP_PROTOCOL = "MpService"
 # The Shell's banner: printed once per start of the Shell, so after
 # `reset -w` it shows the firmware started again.
 _SHELL_BANNER = re.compile(r"UEFI Interactive Shell v")
@@ -976,6 +982,14 @@ def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Re
             if version != s.edk2_tag:
                 result.problems.append(
                     f"{s.arch} {s.flavour}: SMBIOS type 0 BIOS version {version!r}, not {s.edk2_tag!r}"
+                )
+            # From r6 both arches (AARCH64's ArmPsciMpServicesDxe, built with
+            # MP_SERVICES_ENABLE) publish MP services with -smp 2.
+            handles = dh_handles(g.command(f"dh -p {MP_PROTOCOL}"))
+            result.facts["mp_services"] = bool(handles)
+            if not handles:
+                result.problems.append(
+                    f"{s.arch} {s.flavour}: `dh -p {MP_PROTOCOL}` listed no handle: no MP services with -smp 2"
                 )
             g.command(f"setvar {NV_NAME} -guid {NV_GUID} -nv -bs ={token}")
             g.send("reset\r")

@@ -1,0 +1,115 @@
+Subject: [PATCH] ArmPkg/ArmPsciMpServicesDxe: an fw_cfg knob keeps non-blocking mode after ReadyToBoot
+
+ArmPsciMpServicesDxe clears mNonBlockingModeAllowed when ReadyToBoot is
+signalled, so StartupAllAPs() and StartupThisAP() with a WaitEvent
+return EFI_UNSUPPORTED from then on, as the PI spec says they must. Every
+application started from the Shell runs after ReadyToBoot, so none can
+run work on an AP while the BSP goes on; X64's MpInitLib documents the
+same refusal but does not enforce it.
+
+That stays the default. QEMU's fw_cfg file
+"opt/com.aximcode/MpNonBlockingAfterReadyToBoot", read with
+QemuFwCfgParseBool() when the driver starts, as OVMF's
+BdsPlatform.c reads "opt/org.tianocore/FirmwareSetupSupport", now keeps
+non-blocking mode allowed after ReadyToBoot when it says true ("y",
+"yes", "true", "1", "enable", "enabled", any case). Absent, false or
+unparsable, the refusal stands. A deliberate departure from the spec,
+for QEMU guests that ask for it.
+
+    -fw_cfg name=opt/com.aximcode/MpNonBlockingAfterReadyToBoot,string=y
+
+The driver now links QemuFwCfgSimpleParserLib (OvmfPkg), whose
+QemuFwCfgLib instance on ArmVirtQemu depends on the FDT client
+protocol: ArmPkg depending on OvmfPkg makes this a platform patch, not
+one for upstream as it is.
+
+axl-firmware's patch against edk2-stable202611, applied after
+0021-err-out-display-knob.patch to a copy of the packages it touches.
+
+---
+diff --git a/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.c b/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.c
+index ee2d70b..f56737d 100644
+--- a/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.c
++++ b/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.c
+@@ -43,6 +43,7 @@
+ #include <Library/DebugLib.h>
+ #include <Library/HobLib.h>
+ #include <Library/MemoryAllocationLib.h>
++#include <Library/QemuFwCfgSimpleParserLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ #include <Library/UefiLib.h>
+ #include <IndustryStandard/ArmStdSmc.h>
+@@ -55,6 +56,7 @@
+ 
+ STATIC CPU_MP_DATA  mCpuMpData;
+ STATIC BOOLEAN      mNonBlockingModeAllowed;
++STATIC BOOLEAN      mNonBlockingAfterReadyToBoot;
+ STATIC UINT64       *mApStacksBase;
+ UINT64              *gProcessorIDs;
+ VOID                *gTtbr0;
+@@ -1370,6 +1372,23 @@ MpServicesInitialize (
+ 
+   mNonBlockingModeAllowed = TRUE;
+ 
++  //
++  // "-fw_cfg name=opt/com.aximcode/MpNonBlockingAfterReadyToBoot,string=y"
++  // keeps non-blocking mode allowed after ReadyToBoot, for a UEFI
++  // application (started from the Shell, so after ReadyToBoot) that runs
++  // work on an AP while the BSP goes on. Absent, false or unparsable: the
++  // PI spec's refusal stands.
++  //
++  if (RETURN_ERROR (
++        QemuFwCfgParseBool (
++          "opt/com.aximcode/MpNonBlockingAfterReadyToBoot",
++          &mNonBlockingAfterReadyToBoot
++          )
++        ))
++  {
++    mNonBlockingAfterReadyToBoot = FALSE;
++  }
++
+   Status = EfiCreateEventReadyToBootEx (
+              TPL_CALLBACK,
+              ReadyToBootSignaled,
+@@ -1383,7 +1402,9 @@ MpServicesInitialize (
+ 
+ /**
+   Event notification function called when the EFI_EVENT_GROUP_READY_TO_BOOT is
+-  signaled. After this point, non-blocking mode is no longer allowed.
++  signaled. After this point, non-blocking mode is no longer allowed, unless
++  QEMU's fw_cfg file "opt/com.aximcode/MpNonBlockingAfterReadyToBoot" said
++  true when the driver started.
+ 
+   @param  Event     Event whose notification function is being invoked.
+   @param  Context   The pointer to the notification function's context,
+@@ -1398,7 +1419,9 @@ ReadyToBootSignaled (
+   IN  VOID       *Context
+   )
+ {
+-  mNonBlockingModeAllowed = FALSE;
++  if (!mNonBlockingAfterReadyToBoot) {
++    mNonBlockingModeAllowed = FALSE;
++  }
+ }
+ 
+ /** Initialize multi-processor support.
+diff --git a/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.inf b/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.inf
+index bf54eee..8f92477 100644
+--- a/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.inf
++++ b/ArmPkg/Drivers/ArmPsciMpServicesDxe/ArmPsciMpServicesDxe.inf
+@@ -27,6 +27,7 @@
+   EmbeddedPkg/EmbeddedPkg.dec
+   MdePkg/MdePkg.dec
+   MdeModulePkg/MdeModulePkg.dec
++  OvmfPkg/OvmfPkg.dec
+   UefiCpuPkg/UefiCpuPkg.dec
+ 
+ [LibraryClasses]
+@@ -39,6 +40,7 @@
+   DebugLib
+   HobLib
+   MemoryAllocationLib
++  QemuFwCfgSimpleParserLib
+   UefiBootServicesTableLib
+   UefiDriverEntryPoint
+   UefiLib

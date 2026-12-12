@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from axlfw import boot, checks, fv, guard, install, isa, netfs, tpm, volinfo, licenses as lic_mod
+from axlfw import boot, checks, fv, guard, install, isa, mp, netfs, tpm, volinfo, licenses as lic_mod
 
 FORMAT = 2
 AARCH64_FLASH = 64 * 1024 * 1024
@@ -422,6 +422,7 @@ APPS: dict[str, tuple[str, Callable[[Path, str, str], Path]]] = {
     tpm.APP: ("the TPM check", tpm.app),
     netfs.TCP_APP: ("the TCP reconnect check", netfs.tcp_app),
     netfs.VFS_APP: ("the virtio-fs check", netfs.vfs_app),
+    mp.APP: ("the MP check", mp.app),
 }
 
 
@@ -454,7 +455,7 @@ def boot_checks(
     RELEASE set also runs netfs.check_tcp and, where virtiofsd is found
     (netfs.virtiofsd), netfs.check_vfs: without one, the virtio-fs
     check is skipped, said on stderr, unless AXLFW_REQUIRE_VIRTIOFS=1 makes
-    that a problem. A bad setting, a QEMU or swtpm not found, or an
+    that a problem. With mp.APP, each set also runs mp.check. A bad setting, a QEMU or swtpm not found, or an
     application missing is a problem before any boot. images, the sets to
     boot (all, but for `build.sh build --only`), and their arches' QEMU and
     applications.
@@ -507,6 +508,10 @@ def boot_checks(
                 v = netfs.check_vfs(s, given[netfs.VFS_APP][img.arch], fsd, qemu_dir, logs, timeout)
                 r.facts.update(v.facts)
                 r.problems += v.problems
+        if mp.APP in given:
+            m = mp.check(s, given[mp.APP][img.arch], qemu_dir, logs, timeout)
+            r.facts.update(m.facts)
+            r.problems += m.problems
         return r
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=int(jobs)) as pool:

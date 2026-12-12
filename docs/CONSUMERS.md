@@ -195,6 +195,22 @@ copied by hand (`--from <path> --sha256 <hex>`) where there is no network.
   (DESIGN §4.48 has the modes measured). AARCH64 (ArmVirtQemu's
   PlatformBootManagerLibLight) also puts the display in ErrOut and has no
   such knob.
+- **MP services on AARCH64 (from r6), and non-blocking calls after
+  ReadyToBoot (patch 0022): pass
+  `-fw_cfg name=opt/com.aximcode/MpNonBlockingAfterReadyToBoot,string=y`.**
+  From r6 ArmVirtQemu is built with `MP_SERVICES_ENABLE`, so an AARCH64
+  guest with `-smp 2` or more finds `EFI_MP_SERVICES_PROTOCOL`
+  (ArmPsciMpServicesDxe, over PSCI); with one processor it still finds
+  none. Blocking `StartupThisAP`/`StartupAllAPs` work from any
+  application. With a WaitEvent (non-blocking) they return
+  EFI_UNSUPPORTED once ReadyToBoot is signalled, which is before any
+  application the Shell starts, as the PI spec requires; X64's MpInitLib
+  does not enforce that. With the knob true (`y`, `yes`, `true`, `1`,
+  `enable`, `enabled`, any case; QemuFwCfgParseBool's spellings) AARCH64
+  keeps non-blocking mode allowed after ReadyToBoot; absent, false or a
+  value it cannot parse, the refusal stands. X64 reads no such knob. A
+  guest that sets it must not leave work running on an AP into
+  ExitBootServices: that is what the spec's refusal guards against.
 - **The serial console's terminal type, per arch.** Both arches' serial
   consoles are VT-UTF8 from r3 (AARCH64 was VT100): DEL (0x7f) is Backspace,
   and box drawing and characters beyond ASCII go out as UTF-8. A vars file

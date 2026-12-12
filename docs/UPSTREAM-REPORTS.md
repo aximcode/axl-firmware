@@ -13,6 +13,10 @@ Two kinds:
 - Not here: 0021 (the ErrOut knob, an r6 candidate, DESIGN §4.48) is a
   setting in this repository's own fw_cfg namespace, not a defect fix, and
   upstream's default is the behaviour it keeps; no report is drafted.
+- Not here either: 0022 (the non-blocking knob for ArmPsciMpServicesDxe,
+  an r6 candidate, DESIGN §4.49) departs from the PI spec on request, in
+  this repository's fw_cfg namespace; upstream's refusal is what the spec
+  asks, so no report is drafted.
 - **Defects left alone** (DESIGN §4.40: real firmware has them too, so
   consumers keep their workarounds): reports only. Their descriptions come
   from axl-sdk's census for r3 (its file and line references are axl-sdk's)

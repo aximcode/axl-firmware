@@ -603,7 +603,10 @@ common_opts=(
     CAVIUM_ERRATUM_27456=TRUE
 )
 # [build.armvirt.aa64] adds [opts.armvirt.silent] and [pcds.nx.broken.shim.grub].
-aa64_opts=(DEBUG_PRINT_ERROR_LEVEL=0x80000000)
+# Ours, from r6: MP_SERVICES_ENABLE builds ArmPsciMpServicesDxe, so AARCH64
+# has EFI_MP_SERVICES_PROTOCOL as X64 has (ArmVirtQemu.dsc defaults it to
+# FALSE; DESIGN §4.49).
+aa64_opts=(DEBUG_PRINT_ERROR_LEVEL=0x80000000 MP_SERVICES_ENABLE=TRUE)
 aa64_pcds=(
     PcdDxeNxMemoryProtectionPolicy=0xC000000000007FD1
     PcdUninstallMemAttrProtocol=TRUE
@@ -784,6 +787,7 @@ done
             "guard-overrun AxlFwGuardPkg/AxlFwGuardPkg.dsc overrun guard-check"
             "tpm-pcr AxlFwTpmPkg/AxlFwTpmPkg.dsc pcrread TPM-check"
             "repro ReproPkg/ReproPkg.dsc repro TCP-and-virtio-fs-check"
+            "mp-probe AxlFwMpPkg/AxlFwMpPkg.dsc mpprobe MP-check"
         )
         for entry in "${guest_apps[@]}"; do
             read -r dir dsc name what <<<"$entry"

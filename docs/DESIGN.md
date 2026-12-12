@@ -2106,6 +2106,105 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       for the serial port's largest mode on the same terminal ConOut uses at
       another; that is the cost it opts into (CONSUMERS.md says so).
 
+49. **AARCH64 MP services, and patch 0022, an fw_cfg knob keeps
+    ArmPsciMpServicesDxe's non-blocking mode after ReadyToBoot** (r6
+    candidate; requested by the downstream diagnostics project's uwt,
+    2026-12-11; the owner's decision, 2026-12-12: build both for r6, the
+    knob default off; §5 item 18).
+    - *The request.* uwt runs a diagnostic on an application processor
+      with a non-blocking `StartupThisAP` from a Shell application, so after
+      ReadyToBoot, while the BSP keeps the UI. On AARCH64 r5 there was no
+      `EFI_MP_SERVICES_PROTOCOL` at all, with or without `-smp 2`; X64 OVMF
+      has it (CpuDxe's MpInitLib).
+    - *MP services: upstream's own switch.* edk2 pull request #13395
+      ("ArmVirtPkg: Enable ArmPsciMpServicesDxe using Qemu smp parameter
+      value", merged 2026-11-02, in edk2-stable202611) taught
+      PlatformPeiLib to build the `ARM_CORE_INFO` HOB from the device
+      tree's CPUs, moved ArmPsciMpServicesDxe's PSCI calls to ArmMonitorLib
+      (HVC or SMC, as the device tree says: QEMU `virt` under TCG gives HVC)
+      and added `MP_SERVICES_ENABLE` to ArmVirtQemu.dsc (line 38, default
+      FALSE; the driver at line 376 and in ArmVirtQemuFvMain.fdf.inc line
+      93). build.sh now passes `-D MP_SERVICES_ENABLE=TRUE` on every
+      AARCH64 set (`aa64_opts`), so the manifest's AARCH64 `defines` name
+      it. With one processor the driver installs nothing (it returns
+      EFI_NOT_FOUND when the HOB lists one core), so a `-smp 1` guest still
+      finds no MpServices, as before.
+    - *The refusal.* The driver clears `mNonBlockingModeAllowed` in a
+      ReadyToBoot callback (`ReadyToBootSignaled`), and `StartupAllAPs` and
+      `StartupThisAP` with a WaitEvent then return EFI_UNSUPPORTED: the PI
+      spec's "must". Every application started from the Shell runs after
+      ReadyToBoot. X64's MpInitLib documents the same refusal but does not
+      enforce it (measured: the X64 boot of the check below). Upstream,
+      checked 2026-12-12: the driver's commits since the tag (`561c006ac6`,
+      2026-11-05, and the #13395 series before it) and tianocore/edk2's
+      pull requests and issues searched for ArmPsciMpServicesDxe and the
+      non-blocking refusal: no PCD, no knob, nothing open.
+    - *The patch (0022).* As 0021: QEMU's fw_cfg file
+      `opt/com.aximcode/MpNonBlockingAfterReadyToBoot`, read with
+      `QemuFwCfgParseBool` when the driver starts (in
+      `MpServicesInitialize`). True: `ReadyToBootSignaled` leaves
+      non-blocking mode allowed. Absent, false or unparsable: the refusal
+      stands, unchanged. The consumer's line:
+      `-fw_cfg name=opt/com.aximcode/MpNonBlockingAfterReadyToBoot,string=y`.
+      The driver's INF gains `OvmfPkg/OvmfPkg.dec` and
+      `QemuFwCfgSimpleParserLib`; ArmVirtQemu.dsc already resolves it for
+      DXE drivers, with `QemuFwCfgMmioDxeLib`, whose depex
+      (`gFdtClientProtocolGuid AND (gEdkiiIoMmuProtocolGuid OR
+      gIoMmuAbsentProtocolGuid)`) the driver inherits (the build report
+      shows it; ArmMonitorLib already needed the FDT client). ArmPkg
+      depending on OvmfPkg makes this a platform patch, not one for
+      upstream as it is. A deliberate departure from the spec, opt-in per
+      guest; what the spec guards against (an AP still running work when
+      the OS takes over at ExitBootServices) becomes the consumer's to
+      avoid.
+    - *Its checks.* `dh -p MpService` in the serial boot of every set
+      (`boot.run`, so `build.sh check` re-runs it; `-smp 2` as every boot):
+      a handle must be listed, `measured.mp_services`. And `mp.check`, with
+      `MpProbe.efi` (`tests/mp-probe/`, built by build.sh as the other
+      guest applications): run from the Shell, it finds the protocol, runs
+      a procedure on the first enabled AP with a blocking `StartupThisAP`,
+      then with a non-blocking one (a WaitEvent, polled with `CheckEvent`
+      for 30 s), the procedure recording where it ran (`WhoAmI`). Every
+      set: on AARCH64 a boot without the knob (the non-blocking call must
+      return `Unsupported`: the control) and a boot with it `y` (`Success`,
+      the WaitEvent signalled, the procedure run on the AP); on X64 one
+      boot without it (`Success`). Both arches: two processors, both
+      enabled, and the blocking call `Success` with the procedure run on
+      the AP, not the BSP. Stated as `measured.mp_startup`. Not re-run by
+      `build.sh check` (no application).
+    - *RED:* r5's AARCH64 images have no MpServices (uwt's report), and
+      the build without `MP_SERVICES_ENABLE` (the sabotage below) shows the
+      checks seeing it: `dh -p MpService` listed no handle, and both MP
+      boots `MpProbe.efi said: no MpServices protocol (Not Found)`.
+      *GREEN* (AlmaLinux 10 x86_64, gcc 14, QEMU 10.0.0, `JOBS=4`,
+      `build.sh build --only` all six sets, 2026-12-12; builds 473 s, with
+      the boot checks 863 s): every check passed. MpProbe on every
+      AARCH64 set: `blocking Success on 1`; without the knob
+      `non-blocking Unsupported`, with it `non-blocking Success on 1`. On
+      every X64 set, no knob: `blocking Success on 1`, `non-blocking
+      Success on 1`. `dh -p MpService` listed one handle on every set.
+      The X64 checks, 0021's included, are unchanged and passed.
+    - *Sabotage* (`--only aarch64:DEBUG`, each file restored by `cp` and
+      `touch` and checked by sha256): no `MP_SERVICES_ENABLE` (the three
+      failures above, nothing else); 0022's knob ignored (only the `y`
+      boot: `the non-blocking StartupThisAP returned Unsupported, not
+      Success`); the knob forced on when absent (only the `absent` boot:
+      `returned Success, not Unsupported`); MpProbe's procedure recording
+      nothing (both boots: `the blocking StartupThisAP returned Success,
+      the procedure never ran`). Unit `MpTests` went RED with each of
+      `mp.problem`'s judgements, the knob argument, the line count and the
+      per-boot vars copy mutated away.
+    - *Consumers* (swept 2026-12-12, report only): axl-sdk's
+      `test-task-pool-mp-qemu.sh` runs `-smp 4` on both arches and prints
+      SKIP on AARCH64 today; it will run there, through its backend's
+      blocking-with-timeout fallback (no knob). Its unit-mp pass, its pool
+      class `unit_smp4` and `test-ctest-integration.sh` keep AARCH64 out
+      on the stated ground that the firmware has no MP services; that
+      ground goes with r6, the gates stay until axl-sdk widens them. A
+      1-vCPU guest is unchanged (no protocol). SoftBMC's AARCH64 `-smp 2`
+      boots will report two processors in its CPU topology; AGT and
+      axlvmpool assume nothing.
+
 ## 5. Open decisions (the owner's)
 
 1. **Release signing.** A release is checked by sha256 only. GitHub's artifact
@@ -2351,6 +2450,14 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       RELEASE-FORMAT.md allows; the consumers are told with r6's notes.
       Not tagged: the release, its contents and when are the owner's
       (CLAUDE.md, "Few, long-lived releases": sweep the consumers first).
+    - **AARCH64 MP services, and patch 0022, the non-blocking knob**
+      (requested by uwt 2026-12-11; **decided** by the owner 2026-12-12:
+      build both for r6, the knob default off, so spec behaviour stays
+      unless a guest asks): §4.49. Its checks add `measured.mp_services`
+      and `measured.mp_startup`, fields added as RELEASE-FORMAT.md allows.
+      axl-sdk's MP tests and its X64-only unit-mp gates assume AARCH64 has
+      no MP services: they are told with r6's notes (the consumer sweep,
+      2026-12-12, lists them).
     - The ISA-in-the-manifest suggestion (§5 item 16) carries over.
 
 ## 6. Assumptions

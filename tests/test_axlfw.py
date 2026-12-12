@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 from typing import cast  # noqa: E402
 
-from axlfw import boot, checks, fv, guard, install, isa, licenses, netfs, release, tpm, volinfo, vt  # noqa: E402
+from axlfw import boot, checks, fv, guard, install, isa, licenses, mp, netfs, release, tpm, volinfo, vt  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FS = "7BD9DDF7-8B83-488E-AEC9-24C78610289C"
@@ -285,6 +285,7 @@ class PatchCheckTests(unittest.TestCase):
                 "0019-virtio-tablet-syn.patch",
                 "0020-warm-reset-cf9.patch",
                 "0021-err-out-display-knob.patch",
+                "0022-mp-non-blocking-knob.patch",
             ),
         )
 
@@ -1938,6 +1939,160 @@ class ErrOutGuestTests(unittest.TestCase):
             self.assertEqual(str(err.exception), "fake: `dh -p StdErr` listed no handle")
 
 
+
+def _mp_out(*lines: str) -> str:
+    """MpProbe.efi's lines as the Shell prints them (CRLF), then done."""
+    return "".join(f"axlfw-mp: {x}\r\n" for x in [*lines, "done"])
+
+
+_MP_HEAD = "processors 2 enabled 2 bsp 0"
+_MP_REFUSED = _mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Unsupported")
+_MP_RAN = _mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on 1")
+
+
+class MpTests(unittest.TestCase):
+    """MpProbe.efi's output read strictly, and judged per arch and knob
+    (ArmPsciMpServicesDxe from r6, patch 0022)."""
+
+    def test_knob_and_boots(self) -> None:
+        self.assertEqual(mp.KNOB, "opt/com.aximcode/MpNonBlockingAfterReadyToBoot")
+        # QEMU's fw_cfg file names are at most 55 bytes (FW_CFG_MAX_FILE_PATH 56).
+        self.assertLessEqual(len(mp.KNOB), 55)
+        self.assertEqual(
+            mp.BOOTS,
+            {"x64": (("absent", None, "Success"),), "aarch64": (("absent", None, "Unsupported"), ("y", "y", "Success"))},
+        )
+
+    def test_argv(self) -> None:
+        base = ["qemu", "-smp", "2"]
+        self.assertEqual(
+            mp.argv(base, "y"), ["qemu", "-smp", "2", "-fw_cfg", "name=opt/com.aximcode/MpNonBlockingAfterReadyToBoot,string=y"]
+        )
+        self.assertEqual(mp.argv(base, None), ["qemu", "-smp", "2"])
+        self.assertEqual(base, ["qemu", "-smp", "2"])
+
+    def test_app_path(self) -> None:
+        self.assertEqual(mp.app(Path("/w"), "GCC", "aarch64"), Path("/w/Build/AxlFwMp/DEBUG_GCC/AARCH64/MpProbe.efi"))
+
+    def test_parse(self) -> None:
+        self.assertEqual(
+            mp.parse("fs0:\\MpProbe.efi\r\n" + _MP_REFUSED),
+            mp.Probe(2, 2, 0, mp.Call("Success", 1), mp.Call("Unsupported", None)),
+        )
+        self.assertEqual(mp.parse(_MP_RAN), mp.Probe(2, 2, 0, mp.Call("Success", 1), mp.Call("Success", 1)))
+        self.assertEqual(
+            mp.parse(_mp_out(_MP_HEAD, "blocking Success on none", "non-blocking Success no signal within 30 s")),
+            mp.Probe(2, 2, 0, mp.Call("Success", None), mp.Call("Success", None, "no signal within 30 s")),
+        )
+
+    def test_parse_refused(self) -> None:
+        cases = (
+            ("axlfw-mp: processors 2 enabled 2 bsp 0\r\n", "MpProbe.efi did not finish (no `axlfw-mp: done`): ['processors 2 enabled 2 bsp 0']"),
+            (_mp_out("no MpServices protocol (Not Found)"), "MpProbe.efi said: no MpServices protocol (Not Found)"),
+            (_mp_out("processors 1 enabled 1 bsp 0", "no enabled AP"), "MpProbe.efi said: processors 1 enabled 1 bsp 0; no enabled AP"),
+            (_mp_out("two processors", "blocking Success on 1", "non-blocking Unsupported"), "MpProbe.efi said: two processors"),
+            (_mp_out(_MP_HEAD, "non-blocking Success on 1", "blocking Success on 1"), "not a blocking line: 'non-blocking Success on 1'"),
+            (_mp_out(_MP_HEAD, "blocking Success", "non-blocking Unsupported"), "a blocking line with no processor: 'blocking Success'"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success"), "a non-blocking line with no processor: 'non-blocking Success'"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Unsupported", "extra"), "MpProbe.efi said: processors 2 enabled 2 bsp 0; blocking Success on 1; non-blocking Unsupported; extra"),
+        )  # fmt: skip
+        for out, want in cases:
+            with self.subTest(want=want), self.assertRaises(boot.BootError) as err:
+                mp.parse(out)
+            self.assertEqual(str(err.exception), want)
+
+    def test_good(self) -> None:
+        self.assertIsNone(mp.problem(mp.parse(_MP_REFUSED), "Unsupported"))
+        self.assertIsNone(mp.problem(mp.parse(_MP_RAN), "Success"))
+
+    def test_problems(self) -> None:
+        cases = (
+            (_mp_out("processors 1 enabled 1 bsp 0", "blocking Not Started on none", "non-blocking Not Started"), "Unsupported",
+             "1 processors, 1 enabled; -smp 2 gives 2"),
+            (_mp_out(_MP_HEAD, "blocking Timeout on none", "non-blocking Unsupported"), "Unsupported",
+             "the blocking StartupThisAP returned Timeout"),
+            (_mp_out(_MP_HEAD, "blocking Success on none", "non-blocking Unsupported"), "Unsupported",
+             "the blocking StartupThisAP returned Success, the procedure never ran"),
+            (_mp_out(_MP_HEAD, "blocking Success on 0", "non-blocking Unsupported"), "Unsupported",
+             "the blocking StartupThisAP returned Success, the procedure ran on the BSP (0)"),
+            (_MP_RAN, "Unsupported", "the non-blocking StartupThisAP returned Success, not Unsupported"),
+            (_MP_REFUSED, "Success", "the non-blocking StartupThisAP returned Unsupported, not Success"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on none"), "Success",
+             "the non-blocking StartupThisAP returned Success, the procedure never ran"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success no signal within 30 s"), "Success",
+             "the non-blocking StartupThisAP returned Success, then no signal within 30 s"),
+        )  # fmt: skip
+        for out, want_status, want in cases:
+            with self.subTest(want=want):
+                self.assertEqual(mp.problem(mp.parse(out), want_status), want)
+
+    def test_check(self) -> None:
+        # Each arch's boots, the knob on the command line only where BOOTS
+        # sets it, and each probe judged against its boot's status.
+        cases: tuple[tuple[str, list[str], list[str], dict[str, object], list[str]], ...] = (
+            ("aarch64", [_MP_REFUSED, _MP_RAN], ["absent", "y"],
+             {"absent": {"blocking": "Success", "non_blocking": "Unsupported"},
+              "y": {"blocking": "Success", "non_blocking": "Success"}}, []),
+            ("aarch64", [_MP_REFUSED, _MP_REFUSED], ["absent", "y"],
+             {"absent": {"blocking": "Success", "non_blocking": "Unsupported"},
+              "y": {"blocking": "Success", "non_blocking": "Unsupported"}},
+             ["aarch64 DEBUG: the MP check, opt/com.aximcode/MpNonBlockingAfterReadyToBoot=y: "
+              "the non-blocking StartupThisAP returned Unsupported, not Success"]),
+            ("aarch64", [_MP_RAN, _MP_RAN], ["absent", "y"],
+             {"absent": {"blocking": "Success", "non_blocking": "Success"},
+              "y": {"blocking": "Success", "non_blocking": "Success"}},
+             ["aarch64 DEBUG: the MP check, opt/com.aximcode/MpNonBlockingAfterReadyToBoot not given: "
+              "the non-blocking StartupThisAP returned Success, not Unsupported"]),
+            ("aarch64", [_mp_out("no MpServices protocol (Not Found)"), _MP_RAN], ["absent", "y"],
+             {"absent": None, "y": {"blocking": "Success", "non_blocking": "Success"}},
+             ["aarch64 DEBUG: the MP check, opt/com.aximcode/MpNonBlockingAfterReadyToBoot not given: "
+              "MpProbe.efi said: no MpServices protocol (Not Found)"]),
+            ("x64", [_MP_RAN], ["absent"], {"absent": {"blocking": "Success", "non_blocking": "Success"}}, []),
+            ("x64", [_MP_REFUSED], ["absent"], {"absent": {"blocking": "Success", "non_blocking": "Unsupported"}},
+             ["x64 DEBUG: the MP check, opt/com.aximcode/MpNonBlockingAfterReadyToBoot not given: "
+              "the non-blocking StartupThisAP returned Unsupported, not Success"]),
+        )  # fmt: skip
+        for arch, outs, names, facts, problems in cases:
+            with self.subTest(arch=arch, problems=problems), tempfile.TemporaryDirectory() as t:
+                d = Path(t)
+                for name in ("code.fd", "vars.fd", "Shell.efi", "MpProbe.efi"):
+                    (d / name).write_bytes(b"x")
+                s = boot.ImageSet(arch, "DEBUG", d / "code.fd", d / "vars.fd", d / "Shell.efi", "tag")
+                guests = [mock.MagicMock(spec=boot.Guest) for _ in outs]
+                for g, out in zip(guests, outs):
+                    g.command.return_value = out
+                with mock.patch.object(boot, "Guest", side_effect=guests) as made:
+                    r = mp.check(s, d / "MpProbe.efi", None, d / "logs", 5)
+                self.assertEqual((r.facts, r.problems), ({"mp_startup": facts}, problems))
+                self.assertEqual([c.args[3] for c in made.call_args_list], [f"{arch}-debug-mp-{n}" for n in names])
+                knobs = [[a for a in c.args[0] if a.startswith("name=")] for c in made.call_args_list]
+                want_knobs = [[f"name={mp.KNOB},string={k}"] if k else [] for _, k, _ in mp.BOOTS[arch]]
+                self.assertEqual(knobs, want_knobs)
+                # Each boot its own vars copy, never the release's.
+                drives = [next(a for a in c.args[0] if a.startswith("if=pflash,format=raw,unit=1,")) for c in made.call_args_list]
+                self.assertEqual(len(set(drives)), len(names))
+                self.assertNotIn(f"file={d / 'vars.fd'}", " ".join(drives))
+                for g in guests:
+                    g.command.assert_called_once_with("fs0:\\MpProbe.efi")
+                    g.close.assert_called_once_with()
+
+    def test_boot_checks_need_the_app(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            qemu = mock.patch.object(boot.shutil, "which", return_value="/usr/bin/qemu")
+            missing = Path(t) / "MpProbe.efi"
+            with qemu:
+                self.assertEqual(
+                    release.boot_checks(
+                        Path(t), "tag", None, Path(t) / "logs", {mp.APP: {arch: missing for arch in checks.ARCHES}}
+                    ),
+                    ({}, [f"{missing}: no MpProbe.efi for the MP check"] * 2),
+                )
+
+    def test_presence_protocol(self) -> None:
+        # boot.run's serial boot asks the Shell for this name.
+        self.assertEqual(boot.MP_PROTOCOL, "MpService")
+
+
 class BootChecksTests(unittest.TestCase):
     """The boot checks refuse a bad setting or a missing QEMU, said."""
 
@@ -2022,6 +2177,10 @@ class BootChecksTests(unittest.TestCase):
                 "VfsRace.efi": {
                     "x64": w / "Repro/DEBUG_GCC/X64/VfsRace.efi",
                     "aarch64": w / "Repro/DEBUG_GCC/AARCH64/VfsRace.efi",
+                },
+                "MpProbe.efi": {
+                    "x64": w / "AxlFwMp/DEBUG_GCC/X64/MpProbe.efi",
+                    "aarch64": w / "AxlFwMp/DEBUG_GCC/AARCH64/MpProbe.efi",
                 },
             },
         )

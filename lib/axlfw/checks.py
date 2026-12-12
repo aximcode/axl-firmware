@@ -339,6 +339,7 @@ REQUIRED_PATCHES = (
     "0019-virtio-tablet-syn.patch",
     "0020-warm-reset-cf9.patch",
     "0021-err-out-display-knob.patch",
+    "0022-mp-non-blocking-knob.patch",
 )
 # The files a compiler reads: these must be compiled from the patched copy.
 _COMPILED = (".c", ".h", ".S", ".nasm", ".asm")

@@ -18,39 +18,29 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
   is unchanged and has no such knob.
 - **`tests/repro`** gains ConModes.efi and `repro.py modes`, which print
   ConOut's and StdErr's text modes.
-
-### Requested for r6, not built yet
-
-- **AARCH64 EFI_MP_SERVICES** (uwt, 2026-12-11): build ArmVirtQemu with
-  `-D MP_SERVICES_ENABLE=TRUE`, which adds `ArmPkg/Drivers/ArmPsciMpServicesDxe`
-  (ArmVirtQemu.dsc ~376, ArmVirtQemuFvMain.fdf.inc ~93; the flag defaults
-  to FALSE at dsc line 38; build.sh ~767 passes no such define). uwt runs
-  diagnostics on an application processor (StartupThisAP, non-blocking) and
-  finds no MpServices protocol on AARCH64 r5, with or without `-smp 2`; X64
-  OVMF has it. Unverified: the driver under TCG `-machine virt` (PSCI comes
-  from virt). Before building, sweep the consumers for what an AARCH64
-  MpServices changes: axl-sdk's MP tests and SKIP balancers assume none
-  there. Needs a boot check (present with `-smp 2`, an AP runs a
-  procedure) with its control and sabotage in PROPERTIES.md.
-- **AARCH64 non-blocking StartupThisAP after ReadyToBoot** (uwt,
-  2026-12-11; needed WITH the entry above, or uwt still gets no AP):
-  ArmPsciMpServicesDxe clears `mNonBlockingModeAllowed` in a ReadyToBoot
-  callback (`ReadyToBootSignaled`, ArmPsciMpServicesDxe.c ~1399-1404 in a
-  local edk2 checkout; uwt cites ~1401 in edk2-stable202611), and
-  StartupThisAP/StartupAllAPs with a WaitEvent then return EFI_UNSUPPORTED
-  (~521, ~718). Every app booted from the Shell runs after ReadyToBoot, and
-  uwt::worker needs a non-blocking StartupThisAP: the BSP keeps the UI
-  while an AP runs the test. The refusal follows the PI spec's "must"; X64
-  MpInitLib documents the same refusal but does not enforce it. No upstream
-  edk2 PCD or change for it was found (searched 2026-12-11). Owner's
-  decision at the r6 pick, as a deliberate departure from the spec:
-  recommended, an opt-in knob (an fw_cfg file as 0021's, or a PCD),
-  default off, so spec behaviour stays unless a consumer asks. delldiags
-  (vendors released bundles only) has no objection to a default-off knob.
-  Needs a boot check: with the knob, a non-blocking StartupThisAP succeeds
-  after ReadyToBoot; without it (the control), EFI_UNSUPPORTED. Until then
-  uwt probes with a no-op job and SKIPs its aa64 MP tests on "inline MP
-  non-blocking refused".
+- **AARCH64 has EFI_MP_SERVICES_PROTOCOL** (asked for by uwt,
+  2026-12-11): ArmVirtQemu is built with `-D MP_SERVICES_ENABLE=TRUE`,
+  upstream's switch (edk2 #13395, in 202611, default off), which adds
+  `ArmPkg/Drivers/ArmPsciMpServicesDxe` (PSCI through QEMU `virt`). With
+  `-smp 2` or more a guest finds the protocol and can run procedures on
+  the APs; with one processor it finds none, as before. X64 is unchanged.
+  A new check on every set: `measured.mp_services` (`dh -p MpService` in
+  the serial boot, both arches).
+- **`0022-mp-non-blocking-knob.patch`** (uwt; the owner's decision
+  2026-12-12, default off): on AARCH64, QEMU's
+  `-fw_cfg name=opt/com.aximcode/MpNonBlockingAfterReadyToBoot,string=y`
+  keeps ArmPsciMpServicesDxe's non-blocking mode allowed after
+  ReadyToBoot, so a Shell application can run work on an AP with a
+  non-blocking `StartupThisAP`/`StartupAllAPs` (a WaitEvent) while the BSP
+  goes on. Without the knob, or with it false, those calls return
+  EFI_UNSUPPORTED after ReadyToBoot, as the PI spec says they must and as
+  upstream has it. X64's MpInitLib allows them without any knob. A new
+  boot check on every set (`measured.mp_startup`, MpProbe.efi from
+  `tests/mp-probe/`): blocking and non-blocking `StartupThisAP` from the
+  Shell with `-smp 2`, AARCH64 without and with the knob, X64 without.
+- **Consumers:** axl-sdk's MP tests and its X64-only unit-mp gates assume
+  AARCH64 has no MP services; its AARCH64 `-smp 4` run of
+  `test-task-pool-mp-qemu.sh` stops printing SKIP and runs (CONSUMERS.md).
 
 ## edk2-stable202611-r5
 
