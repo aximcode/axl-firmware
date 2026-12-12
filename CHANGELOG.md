@@ -32,6 +32,25 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
   MpServices changes: axl-sdk's MP tests and SKIP balancers assume none
   there. Needs a boot check (present with `-smp 2`, an AP runs a
   procedure) with its control and sabotage in PROPERTIES.md.
+- **AARCH64 non-blocking StartupThisAP after ReadyToBoot** (uwt,
+  2026-12-11; needed WITH the entry above, or uwt still gets no AP):
+  ArmPsciMpServicesDxe clears `mNonBlockingModeAllowed` in a ReadyToBoot
+  callback (`ReadyToBootSignaled`, ArmPsciMpServicesDxe.c ~1399-1404 in a
+  local edk2 checkout; uwt cites ~1401 in edk2-stable202611), and
+  StartupThisAP/StartupAllAPs with a WaitEvent then return EFI_UNSUPPORTED
+  (~521, ~718). Every app booted from the Shell runs after ReadyToBoot, and
+  uwt::worker needs a non-blocking StartupThisAP: the BSP keeps the UI
+  while an AP runs the test. The refusal follows the PI spec's "must"; X64
+  MpInitLib documents the same refusal but does not enforce it. No upstream
+  edk2 PCD or change for it was found (searched 2026-12-11). Owner's
+  decision at the r6 pick, as a deliberate departure from the spec:
+  recommended, an opt-in knob (an fw_cfg file as 0021's, or a PCD),
+  default off, so spec behaviour stays unless a consumer asks. delldiags
+  (vendors released bundles only) has no objection to a default-off knob.
+  Needs a boot check: with the knob, a non-blocking StartupThisAP succeeds
+  after ReadyToBoot; without it (the control), EFI_UNSUPPORTED. Until then
+  uwt probes with a no-op job and SKIPs its aa64 MP tests on "inline MP
+  non-blocking refused".
 
 ## edk2-stable202611-r5
 
