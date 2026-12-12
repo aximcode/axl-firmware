@@ -2002,7 +2002,7 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       on CI, and whether a matrix is worth it, is §5.17.
 
 48. **Patch 0021, an fw_cfg knob keeps X64's PCI display out of ErrOut**
-    (r6 candidate; approved by the owner, 2026-12-07, for axl-sdk's
+    (r6; approved by the owner, 2026-12-07, for axl-sdk's
     `backend/test_stderr_row.py`, which needs firmware that keeps errors
     off the screen; §5 item 18).
     - *The cause, read at the tag.* edk2 `2485aee40c` (pull request
@@ -2144,8 +2144,8 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       another; that is the cost it opts into (CONSUMERS.md says so).
 
 49. **AARCH64 MP services, and patch 0022, an fw_cfg knob keeps
-    ArmPsciMpServicesDxe's non-blocking mode after ReadyToBoot** (r6
-    candidate; requested by the downstream diagnostics project's uwt,
+    ArmPsciMpServicesDxe's non-blocking mode after ReadyToBoot** (r6;
+    requested by the downstream diagnostics project's uwt,
     2026-12-11; the owner's decision, 2026-12-12: build both for r6, the
     knob default off; §5 item 18).
     - *The request.* uwt runs a diagnostic on an application processor
@@ -2495,6 +2495,11 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
     time becomes a problem.
 
 18. **Candidates for the next release (r6)** (opened 2026-12-07).
+    - **Decided by the owner, 2026-12-12: r6 = patch 0021, AARCH64's
+      `MP_SERVICES_ENABLE` and patch 0022**, with MpProbe's overlap and
+      target-AP checks (§4.49) and 0021's review fix (the removal after
+      every console is added, §4.48); built and published by CI from the tag. The
+      ISA-in-the-manifest suggestion below is not in r6.
     - **Patch 0021, the ErrOut knob** (approved by the owner 2026-12-07,
       asked for by axl-sdk's `backend/test_stderr_row.py`): §4.48. Its
       boot check adds `measured.err_out_display`, a field added as

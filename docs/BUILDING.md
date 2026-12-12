@@ -72,7 +72,8 @@ Steps, in order:
      §4.47).
 3. **Six builds and the applications**: `OvmfPkg/OvmfPkgX64.dsc` (`-a X64`) and
    `ArmVirtPkg/ArmVirtQemu.dsc` (`-a AARCH64`), each DEBUG, RELEASE and
-   GUARDED, with QEMU v10.0.0's flags, the front-page PCDs, and the version
+   GUARDED, with QEMU v10.0.0's flags (AARCH64 also with
+   `MP_SERVICES_ENABLE`, from r6, §4.49), the front-page PCDs, and the version
    string and date ([DESIGN.md](DESIGN.md) §4). They run `AXLFW_SET_BUILDS`
    at a time (by default `JOBS`/2, two jobs each, but no more than the
    sets: one set gets every job; `AXLFW_SET_BUILDS=1` for one after

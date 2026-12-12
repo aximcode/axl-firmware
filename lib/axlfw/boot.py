@@ -1187,7 +1187,7 @@ def run(s: ImageSet, qemu_dir: Path | None, workdir: Path, timeout: float) -> Re
                 machine_argv(qemu_argv(qemu_dir, s, reset_vars, esp), machine),
             )
 
-        # r6 candidate: the display out of ErrOut with the knob false (patch
+        # r6: the display out of ErrOut with the knob false (patch
         # 0021), X64 only; the boots in order, on one vars copy of their own.
         if s.arch == "x64":
             err_out: dict[str, bool | None] = {}

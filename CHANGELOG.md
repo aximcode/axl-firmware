@@ -2,7 +2,15 @@
 
 Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
 
-## Unreleased (r6 candidate)
+## edk2-stable202611-r6
+
+Two patches (0021, 0022), each an fw_cfg knob that is off unless a guest
+asks for it, and EFI_MP_SERVICES_PROTOCOL on AARCH64. Without the knobs a
+guest boots as on r5, apart from AARCH64's MP services with `-smp 2` or
+more. The image sets and their layout, the release format and the install
+are as in r5, with three more `measured` facts; AARCH64's manifest
+`defines` gain `MP_SERVICES_ENABLE=TRUE`. Built and published by CI from
+the tag.
 
 - **`0021-err-out-display-knob.patch`**: on X64, QEMU's
   `-fw_cfg name=opt/com.aximcode/ErrOutDisplay,string=n` keeps the PCI
@@ -40,6 +48,13 @@ Each release is `<edk2 tag>-r<N>`; its section here is its release notes.
   boot check on every set (`measured.mp_startup`, MpProbe.efi from
   `tests/mp-probe/`): blocking and non-blocking `StartupThisAP` from the
   Shell with `-smp 2`, AARCH64 without and with the knob, X64 without.
+  The probe targets one AP and requires each procedure to have run there;
+  a non-blocking call passes only when its procedure was still running
+  after `StartupThisAP` returned (`overlapped`), so a call that blocked
+  until the procedure ended fails the check (`no-overlap`).
+- **The manifest** gains `measured.err_out_display` (X64),
+  `measured.mp_services` and `measured.mp_startup`, added fields, as
+  `docs/RELEASE-FORMAT.md` allows; nothing else in the format changes.
 - **Consumers:** axl-sdk's MP tests and its X64-only unit-mp gates assume
   AARCH64 has no MP services; its AARCH64 `-smp 4` run of
   `test-task-pool-mp-qemu.sh` stops printing SKIP and runs (CONSUMERS.md).

@@ -1737,7 +1737,7 @@ class WarmResetTests(unittest.TestCase):
         self.assertEqual(boot.warm_reset_name("pc"), "warm-reset-pc")
 
 
-# --- r6 candidate: the display kept out of ErrOut on request (patch 0021) ---
+# --- r6: the display kept out of ErrOut on request (patch 0021) -----------
 # ErrOut as the Shell's `dmpstore ErrOut` printed it on r5's X64 DEBUG image
 # with `-device VGA,edid=off` (q35): the display, then the serial port.
 _ERR_OUT_R5 = (

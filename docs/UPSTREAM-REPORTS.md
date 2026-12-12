@@ -10,11 +10,11 @@ Two kinds:
 - **Patches this repository carries** (0015-0019, and 0020, in
   r5): the report and the patch
   are ready; the patch is `patches/<name>` less its axl-firmware trailer.
-- Not here: 0021 (the ErrOut knob, an r6 candidate, DESIGN §4.48) is a
+- Not here: 0021 (the ErrOut knob, in r6, DESIGN §4.48) is a
   setting in this repository's own fw_cfg namespace, not a defect fix, and
   upstream's default is the behaviour it keeps; no report is drafted.
 - Not here either: 0022 (the non-blocking knob for ArmPsciMpServicesDxe,
-  an r6 candidate, DESIGN §4.49) departs from the PI spec on request, in
+  in r6, DESIGN §4.49) departs from the PI spec on request, in
   this repository's fw_cfg namespace; upstream's refusal is what the spec
   asks, so no report is drafted.
 - **Defects left alone** (DESIGN §4.40: real firmware has them too, so
