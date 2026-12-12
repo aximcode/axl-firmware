@@ -18,6 +18,8 @@
   MdePkg/MdePkg.dec
 
 [LibraryClasses]
+  BaseLib
+  PrintLib
   UefiApplicationEntryPoint
   UefiBootServicesTableLib
   UefiLib

@@ -2164,7 +2164,16 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       guest applications): run from the Shell, it finds the protocol, runs
       a procedure on the first enabled AP with a blocking `StartupThisAP`,
       then with a non-blocking one (a WaitEvent, polled with `CheckEvent`
-      for 30 s), the procedure recording where it ran (`WhoAmI`). Every
+      for 30 s), the procedure recording where it ran (`WhoAmI`). In the
+      non-blocking call the procedure spins, bounded (about 5 s, from a
+      loop counted against a 100 ms timer on the BSP), until the BSP says
+      `StartupThisAP` has returned, and records whether it did: so a
+      `Success` from a driver that ran the procedure to completion before
+      returning prints `no-overlap` and fails (review finding, 2026-12-12).
+      The probe names its target AP and the procedure must run on that one;
+      each line is built in one buffer and printed by one `Print`; and if
+      the WaitEvent never comes it exits without closing the event, the
+      context static, so nothing an AP still running can reach is freed. Every
       set: on AARCH64 a boot without the knob (the non-blocking call must
       return `Unsupported`: the control) and a boot with it `y` (`Success`,
       the WaitEvent signalled, the procedure run on the AP); on X64 one
@@ -2191,7 +2200,12 @@ discovery, for example axlvmpool's `axlvmpool firmware`), and any QEMU change.
       Success`); the knob forced on when absent (only the `absent` boot:
       `returned Success, not Unsupported`); MpProbe's procedure recording
       nothing (both boots: `the blocking StartupThisAP returned Success,
-      the procedure never ran`). Unit `MpTests` went RED with each of
+      the procedure never ran`); MpProbe waiting for the WaitEvent before
+      telling the procedure the call had returned (`--only
+      x64:DEBUG,aarch64:DEBUG`: exactly the X64 boot and AARCH64's `y`
+      boot, `returned Success only after the procedure had ended
+      (no-overlap): it blocked`; the control unsabotaged printed
+      `non-blocking Success on 1 overlapped` on both). Unit `MpTests` went RED with each of
       `mp.problem`'s judgements, the knob argument, the line count and the
       per-boot vars copy mutated away.
     - *Consumers* (swept 2026-12-12, report only): axl-sdk's

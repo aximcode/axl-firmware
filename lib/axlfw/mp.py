@@ -14,7 +14,10 @@ procedure ran. Run from the Shell, so after ReadyToBoot, in a boot with
 - X64 (CpuDxe's MpInitLib): the non-blocking call runs with no knob; that
   driver does not enforce the refusal. Booted once, without the knob.
 
-Both arches: the blocking call must run the procedure on the AP.
+Both arches: the blocking call must run the procedure on the AP the probe
+targeted. A non-blocking Success must also show overlap: the procedure
+waits (bounded) for the BSP to say StartupThisAP has returned, so a driver
+that ran it to completion before returning prints NO_OVERLAP and fails.
 
 docs/DESIGN.md §4.49.
 """
@@ -44,20 +47,30 @@ BOOTS: dict[str, tuple[tuple[str, str | None, str], ...]] = {
 # How many processors `-smp 2` gives.
 PROCESSORS = 2
 _PREFIX = "axlfw-mp: "
-_HEAD = re.compile(r"processors (\d+) enabled (\d+) bsp (\d+)")
+_HEAD = re.compile(r"processors (\d+) enabled (\d+) bsp (\d+) ap (\d+)")
 # A status is PrintLib's %r text, which may hold spaces ("Not Started").
-_CALL = re.compile(r"(blocking|non-blocking) (.+?)(?: on (\d+|none)| (no signal within \d+ s))?")
+# A non-blocking call that returned Success also says whether its procedure
+# was still running when StartupThisAP returned (OVERLAPPED): the procedure
+# waits, bounded, for the BSP to say the call has returned, so a driver that
+# ran it to completion before returning shows NO_OVERLAP instead.
+OVERLAPPED = "overlapped"
+NO_OVERLAP = "no-overlap"
+_CALL = re.compile(
+    rf"(blocking|non-blocking) (.+?)(?: on (\d+|none)(?: ({OVERLAPPED}|{NO_OVERLAP}))?| (no signal within \d+ s))?"
+)
 
 
 @dataclass(frozen=True)
 class Call:
     """One StartupThisAP: its status as the Shell's %r prints it, and the
     processor the procedure ran on (None: it did not run; not_waited: no
-    signal came, so where it ran was not read)."""
+    signal came, so where it ran was not read; overlap: OVERLAPPED or
+    NO_OVERLAP for a non-blocking call, None when not printed)."""
 
     status: str
     ran_on: int | None
     not_waited: str | None = None
+    overlap: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +80,7 @@ class Probe:
     processors: int
     enabled: int
     bsp: int
+    ap: int
     blocking: Call
     non_blocking: Call
 
@@ -87,12 +101,12 @@ def _call(line: str, kind: str) -> Call:
         msg = f"not a {kind} line: {line!r}"
         raise boot.BootError(msg)
     on = m.group(3)
-    if m.group(4) is not None:
-        return Call(m.group(2), None, m.group(4))
+    if m.group(5) is not None:
+        return Call(m.group(2), None, m.group(5))
     if on is None and (kind == "blocking" or m.group(2) == "Success"):
         msg = f"a {kind} line with no processor: {line!r}"
         raise boot.BootError(msg)
-    return Call(m.group(2), None if on in (None, "none") else int(on))
+    return Call(m.group(2), None if on in (None, "none") else int(on), overlap=m.group(4))
 
 
 def parse(out: str) -> Probe:
@@ -109,8 +123,8 @@ def parse(out: str) -> Probe:
     if not head:
         msg = f"{APP} said: {lines[0]}"
         raise boot.BootError(msg)
-    processors, enabled, bsp = (int(x) for x in head.groups())
-    return Probe(processors, enabled, bsp, _call(lines[1], "blocking"), _call(lines[2], "non-blocking"))
+    processors, enabled, bsp, ap = (int(x) for x in head.groups())
+    return Probe(processors, enabled, bsp, ap, _call(lines[1], "blocking"), _call(lines[2], "non-blocking"))
 
 
 def probe(g: boot.Guest) -> Probe:
@@ -118,14 +132,17 @@ def probe(g: boot.Guest) -> Probe:
     return parse(g.command(f"fs0:\\{APP}"))
 
 
-def _ran(c: Call, bsp: int) -> str | None:
-    """Why c's procedure did not run on an AP; None if it did."""
+def _ran(c: Call, p: Probe) -> str | None:
+    """Why c's procedure did not run on the AP the probe targeted; None if
+    it did."""
     if c.not_waited is not None:
         return f"returned {c.status}, then {c.not_waited}"
     if c.ran_on is None:
         return f"returned {c.status}, the procedure never ran"
-    if c.ran_on == bsp:
-        return f"returned {c.status}, the procedure ran on the BSP ({bsp})"
+    if c.ran_on == p.bsp:
+        return f"returned {c.status}, the procedure ran on the BSP ({p.bsp})"
+    if c.ran_on != p.ap:
+        return f"returned {c.status}, the procedure ran on {c.ran_on}, not the target AP {p.ap}"
     return None
 
 
@@ -136,15 +153,22 @@ def problem(p: Probe, non_blocking: str) -> str | None:
         return f"{p.processors} processors, {p.enabled} enabled; -smp {PROCESSORS} gives {PROCESSORS}"
     if p.blocking.status != "Success":
         return f"the blocking StartupThisAP returned {p.blocking.status}"
-    why = _ran(p.blocking, p.bsp)
+    why = _ran(p.blocking, p)
     if why is not None:
         return f"the blocking StartupThisAP {why}"
     if p.non_blocking.status != non_blocking:
         return f"the non-blocking StartupThisAP returned {p.non_blocking.status}, not {non_blocking}"
     if non_blocking == "Success":
-        why = _ran(p.non_blocking, p.bsp)
+        why = _ran(p.non_blocking, p)
         if why is not None:
             return f"the non-blocking StartupThisAP {why}"
+        if p.non_blocking.overlap is None:
+            return "the non-blocking StartupThisAP returned Success with no overlap token: whether it blocked is unknown"
+        if p.non_blocking.overlap != OVERLAPPED:
+            return (
+                "the non-blocking StartupThisAP returned Success only after the procedure had ended"
+                f" ({p.non_blocking.overlap}): it blocked"
+            )
     return None
 
 

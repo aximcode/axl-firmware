@@ -1945,9 +1945,9 @@ def _mp_out(*lines: str) -> str:
     return "".join(f"axlfw-mp: {x}\r\n" for x in [*lines, "done"])
 
 
-_MP_HEAD = "processors 2 enabled 2 bsp 0"
+_MP_HEAD = "processors 2 enabled 2 bsp 0 ap 1"
 _MP_REFUSED = _mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Unsupported")
-_MP_RAN = _mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on 1")
+_MP_RAN = _mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on 1 overlapped")
 
 
 class MpTests(unittest.TestCase):
@@ -1977,12 +1977,23 @@ class MpTests(unittest.TestCase):
     def test_parse(self) -> None:
         self.assertEqual(
             mp.parse("fs0:\\MpProbe.efi\r\n" + _MP_REFUSED),
-            mp.Probe(2, 2, 0, mp.Call("Success", 1), mp.Call("Unsupported", None)),
+            mp.Probe(2, 2, 0, 1, mp.Call("Success", 1), mp.Call("Unsupported", None)),
         )
-        self.assertEqual(mp.parse(_MP_RAN), mp.Probe(2, 2, 0, mp.Call("Success", 1), mp.Call("Success", 1)))
+        self.assertEqual(
+            mp.parse(_MP_RAN), mp.Probe(2, 2, 0, 1, mp.Call("Success", 1), mp.Call("Success", 1, overlap="overlapped"))
+        )
+        self.assertEqual(
+            mp.parse(_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on 1 no-overlap")),
+            mp.Probe(2, 2, 0, 1, mp.Call("Success", 1), mp.Call("Success", 1, overlap="no-overlap")),
+        )
         self.assertEqual(
             mp.parse(_mp_out(_MP_HEAD, "blocking Success on none", "non-blocking Success no signal within 30 s")),
-            mp.Probe(2, 2, 0, mp.Call("Success", None), mp.Call("Success", None, "no signal within 30 s")),
+            mp.Probe(2, 2, 0, 1, mp.Call("Success", None), mp.Call("Success", None, "no signal within 30 s")),
+        )
+        # PrintLib's %r text may hold spaces.
+        self.assertEqual(
+            mp.parse(_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Not Ready")).non_blocking,
+            mp.Call("Not Ready", None),
         )
 
     def test_parse_refused(self) -> None:
@@ -1994,7 +2005,9 @@ class MpTests(unittest.TestCase):
             (_mp_out(_MP_HEAD, "non-blocking Success on 1", "blocking Success on 1"), "not a blocking line: 'non-blocking Success on 1'"),
             (_mp_out(_MP_HEAD, "blocking Success", "non-blocking Unsupported"), "a blocking line with no processor: 'blocking Success'"),
             (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success"), "a non-blocking line with no processor: 'non-blocking Success'"),
-            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Unsupported", "extra"), "MpProbe.efi said: processors 2 enabled 2 bsp 0; blocking Success on 1; non-blocking Unsupported; extra"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Unsupported", "extra"), "MpProbe.efi said: processors 2 enabled 2 bsp 0 ap 1; blocking Success on 1; non-blocking Unsupported; extra"),
+            # The target AP must be named: without it ran_on cannot be judged.
+            (_mp_out("processors 2 enabled 2 bsp 0", "blocking Success on 1", "non-blocking Unsupported"), "MpProbe.efi said: processors 2 enabled 2 bsp 0"),
         )  # fmt: skip
         for out, want in cases:
             with self.subTest(want=want), self.assertRaises(boot.BootError) as err:
@@ -2007,7 +2020,7 @@ class MpTests(unittest.TestCase):
 
     def test_problems(self) -> None:
         cases = (
-            (_mp_out("processors 1 enabled 1 bsp 0", "blocking Not Started on none", "non-blocking Not Started"), "Unsupported",
+            (_mp_out("processors 1 enabled 1 bsp 0 ap 1", "blocking Not Started on none", "non-blocking Not Started"), "Unsupported",
              "1 processors, 1 enabled; -smp 2 gives 2"),
             (_mp_out(_MP_HEAD, "blocking Timeout on none", "non-blocking Unsupported"), "Unsupported",
              "the blocking StartupThisAP returned Timeout"),
@@ -2017,10 +2030,18 @@ class MpTests(unittest.TestCase):
              "the blocking StartupThisAP returned Success, the procedure ran on the BSP (0)"),
             (_MP_RAN, "Unsupported", "the non-blocking StartupThisAP returned Success, not Unsupported"),
             (_MP_REFUSED, "Success", "the non-blocking StartupThisAP returned Unsupported, not Success"),
-            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on none"), "Success",
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on none overlapped"), "Success",
              "the non-blocking StartupThisAP returned Success, the procedure never ran"),
             (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success no signal within 30 s"), "Success",
              "the non-blocking StartupThisAP returned Success, then no signal within 30 s"),
+            (_mp_out(_MP_HEAD, "blocking Success on 2", "non-blocking Unsupported"), "Unsupported",
+             "the blocking StartupThisAP returned Success, the procedure ran on 2, not the target AP 1"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on 2 overlapped"), "Success",
+             "the non-blocking StartupThisAP returned Success, the procedure ran on 2, not the target AP 1"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on 1"), "Success",
+             "the non-blocking StartupThisAP returned Success with no overlap token: whether it blocked is unknown"),
+            (_mp_out(_MP_HEAD, "blocking Success on 1", "non-blocking Success on 1 no-overlap"), "Success",
+             "the non-blocking StartupThisAP returned Success only after the procedure had ended (no-overlap): it blocked"),
         )  # fmt: skip
         for out, want_status, want in cases:
             with self.subTest(want=want):
